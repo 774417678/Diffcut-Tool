@@ -1,0 +1,15 @@
+/checks/
+/app/Games/
+/app/game/
+/app/engine/unityfs-container-portable/python/
+/app/engine/unityfs-container-portable/crunch/*.exe
+*.exe
+*.zip
+*.rvf
+*.cgtd
+*.rpgsave
+*.rmmzsave
+__pycache__/
+*.pyc
+.delta-user/
+.rvf-user/

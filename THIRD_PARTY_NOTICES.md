@@ -1,0 +1,12 @@
+# 第三方版权和许可
+
+Diffcut Tool 的非商业许可仅约束本项目原创部分。以下组件及上游衍生部分的版权归各自权利人，按各自许可条款分发。
+
+| 组件 | 用途及许可 | 随附声明 |
+| --- | --- | --- |
+| [pngjs](https://github.com/pngjs/pngjs) | RPG 图片的 PNG 编解码，MIT。Copyright (c) 2015 Luke Page & Original Contributors；基于 Copyright (c) 2012 Kuba Niegowski。 | `app/rpg/cgt-png/LICENSE` |
+| [unityfs-container](https://github.com/774417678/unityfs-container) | UnityFS 打包器，MIT。Copyright (c) 2026 Cinene。DT 集成版 `pack.py` 增加独立输出路径等适配；该文件按上游 MIT 分发。 | `app/engine/unityfs-container-portable/LICENSE` |
+| [CPython](https://www.python.org/) 及 Python 运行库依赖 | Windows 便携包所含组件；包括 NumPy、Pillow、lz4、UnityPy 等。 | `app/engine/unityfs-container-portable/THIRD_PARTY_NOTICES.md`、`licenses/`、以及便携 Python 目录中的许可和各包元数据 |
+| [Crunch](https://github.com/Unity-Technologies/crunch)（`unity` 分支） | 可选 Crunch 重编码工具，原样分发，zlib 许可。 | `app/engine/unityfs-container-portable/crunch/license.txt`、`licenses/crunch-Zlib.txt` |
+
+上表路径相对于源码仓库；便携包的布局省略 `app/` 前缀。保留原始许可、版权声明与随附第三方声明。便携包不分发游戏、游戏素材、存档、Unity/NW.js 游戏运行时或 FMOD 私有库。Windows 自带或单独安装的 .NET Framework 不随包再分发。
