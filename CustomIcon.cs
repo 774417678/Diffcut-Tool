@@ -10,12 +10,15 @@ using System.Windows.Forms;
 internal static partial class GameArt {
     // Key by library-relative directory, not EXE: switching NW.js runtimes changes the entry.
     internal static string CustomName(Game game) {
-        string prefix=Library.GameFolder.TrimEnd('\\')+"\\";
+        return Path.Combine(".dt-icons",LibraryKey(Library.GameFolder,game)+".png");
+    }
+    internal static string LibraryKey(string root,Game game) {
+        string prefix=root.TrimEnd('\\')+"\\";
         if(!game.Root.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))throw new IOException("游戏不在当前游戏库中。");
         var key=game.Root.Substring(prefix.Length).ToUpperInvariant();
         using(var sha=SHA256.Create()) {
             string id=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-","");
-            return Path.Combine(".dt-icons",id+".png");
+            return id;
         }
     }
     internal static Bitmap Thumbnail(string file) {

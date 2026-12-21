@@ -21,6 +21,16 @@ class IconTests {
             g.Clear(color);b.Save(path,format);
         }
     }
+    static void Rename(Library f,string name,bool cancel=false){
+        f.BeginInvoke(new Action(delegate {
+            var d=Application.OpenForms.Cast<Form>().Single(x=>x.Name=="GameNameDialog");
+            if(name==null)Find(d,"恢复默认").PerformClick();else d.Controls["GameName"].Text=name;
+            if(name=="星海漫游")Snapshot(d,"rename");
+            Find(d,cancel?"取消":"保存名称").PerformClick();
+        }));
+        Find(f,"修改名称").PerformClick();
+    }
+    static Game Current(Library f){return (Game)f.Controls.OfType<ListBox>().Single(x=>x.Visible).SelectedItem;}
     static async Task Run(){
         Check(!Directory.Exists("game") && !File.Exists("diffcut-paths.json"),"run in empty directory");
         File.WriteAllText("diffcut-paths.json","{\"game\":\"game\"}");
@@ -52,10 +62,24 @@ class IconTests {
             using(var pic=GameArt.Read(two))Check(pic.GetPixel(32,32).B>240,"independent");
             Check(GameArt.CustomName(one)==GameArt.CustomName(new Game{exe=Path.Combine(a,Game.Marker)}),"entry changed");
             Check(File.ReadAllText(one.exe)=="fixture" && Directory.GetFiles(a).Length==2,"game unchanged");
-            Snapshot(f,"library");f.Close();
+            Rename(f,"星海漫游");f.RefreshLibrary();
+            Check(Current(f).name=="星海漫游" && Current(f).exe==one.exe && Current(f).Route()=="Game.exe","display only");
+            var search=f.Controls.OfType<TextBox>().Single(x=>!x.Multiline);
+            var list=f.Controls.OfType<ListBox>().Single(x=>x.Visible);
+            search.Text="星海";Check(list.Items.Count==1 && f.SelectedGameFolder==a,"search alias");
+            search.Text="Example";Check(list.Items.Count==2 && ((Game)list.Items[1]).name=="Example","same folder name isolation");
+            search.Clear();Rename(f,"不保存",true);Check(Current(f).name=="星海漫游","cancel");
+            Check(Library.ExportDestination(Path.GetFullPath(".."),Current(f),"keep").EndsWith("Example-独立版"),"export uses directory");
+            Check(Directory.GetFiles(a).Length==2 && File.ReadAllText(one.exe)=="fixture","rename did not modify game");
+            await Task.Delay(100);Snapshot(f,"library");f.Close();
         }
         using(var f=new Library()){
             f.Show();await Task.Delay(200);
+            Check(Current(f).name=="星海漫游","name after restart");
+            Rename(f,"  新名称 & 中文  ");Check(Current(f).name=="新名称 & 中文","replace");
+            Rename(f,null);f.RefreshLibrary();Check(Current(f).name=="Example","default");
+            Rename(f,"别名");Rename(f,"   ");Check(Current(f).name=="Example" && Directory.GetFiles("game/.dt-names").Length==0,"clear alias");
+            Console.WriteLine("Names, paths, search, restart, isolation, cancel, reset OK");
             using(var pic=GameArt.Read(one))Check(pic.GetPixel(32,32).R>240,"restart");
             foreach(var choice in new[]{"取消","保存图标"}){
                 f.BeginInvoke(new Action(delegate {

@@ -47,7 +47,12 @@ public partial class Library {
         list.ItemHeight=68;list.DrawItem+=DrawGame;Put(list,37,181,288,476);
         list.SelectedIndexChanged+=(s,e)=>{list.Invalidate();ShowSelection();};
         list.MouseDoubleClick+=(s,e)=>{if(e.Button==MouseButtons.Left && list.IndexFromPoint(e.Location)>=0 && storage.doubleClick && play.Enabled)Play();};
-        list.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter && play.Enabled){e.Handled=true;Play();}};
+        renameGame=ButtonAt("修改名称",220,90,100,EditGameName,"active",null,32);
+        tip.SetToolTip(renameGame,"F2 · 只修改显示名，不更改游戏目录");
+        list.KeyDown+=(s,e)=>{
+            if(e.KeyCode==Keys.Enter && play.Enabled){e.Handled=true;Play();}
+            if(e.KeyCode==Keys.F2 && list.SelectedItem!=null){e.SuppressKeyPress=true;renameGame.PerformClick();}
+        };
         welcome=ButtonAt("选择游戏文件夹",385,218,171,PickFolder,"primary","folder",44);
         play=ButtonAt("启动游戏",381,218,104,Play,"primary","play",44);
         folder=ButtonAt("游戏目录",491,218,96,()=>OpenFolder(((Game)list.SelectedItem).Root),"normal","folder",44);
@@ -55,10 +60,12 @@ public partial class Library {
         editArt=ButtonAt("更换图标",653,103,94,EditIcon,"active",null,32);
         editArt.OnBanner=true;
         tip.SetToolTip(editArt,"选择本地图片，或恢复游戏原有图标");
+        gameMenu.Items.Add("修改名称",null,(s,e)=>renameGame.PerformClick());
+        gameMenu.Items.Add("更换图标",null,(s,e)=>editArt.PerformClick());
         list.MouseUp+=(s,e)=>{
             if(e.Button!=MouseButtons.Right)return;
             int index=list.IndexFromPoint(e.Location);
-            if(index>=0){ list.SelectedIndex=index;editArt.PerformClick(); }
+            if(index>=0){list.SelectedIndex=index;gameMenu.Show(list,e.Location);}
         };
         export=ButtonAt("导出游戏",700,218,97,ExportGame,"normal",null,44);
         restore=ButtonAt("恢复运行库",653,142,102,RestoreRuntime,"active",null,32);
@@ -87,7 +94,7 @@ public partial class Library {
     protected override void Dispose(bool disposing) {
         if (disposing) {
             foreach(var i in avatars.Values)if(i!=null)i.Dispose();avatars.Clear();
-            portrait.Dispose();tip.Dispose();heading.Dispose();brand.Dispose();heroFont.Dispose();small.Dispose();nameFont.Dispose();
+            gameMenu.Dispose();portrait.Dispose();tip.Dispose();heading.Dispose();brand.Dispose();heroFont.Dispose();small.Dispose();nameFont.Dispose();
         }
         base.Dispose(disposing);
     }

@@ -12,7 +12,7 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("2.4.2.0")]
+[assembly: AssemblyVersion("2.4.3.0")]
 public class Game {
  public string exe,name,engine,kind;
  public string QueueLabel {get{return name+"   /   "+engine;}}
@@ -243,12 +243,13 @@ public partial class Library : Form {
                     foreach(var exe in Discover(dir,256))fresh.Add(Game.Read(exe));
                 } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (ArgumentException) { }
             }
+            GameNames.Load(root,fresh);
         } catch (IOException) { return null; } catch (UnauthorizedAccessException) { return null; }
         return fresh;
     }
     void ApplyScan(List<Game> fresh) {
         if(fresh==null)return;
-        if (fresh.Count == games.Count && fresh.Zip(games, (a,b) => Paths.Equals(a.exe,b.exe) && a.engine == b.engine && a.kind == b.kind).All(equal => equal)) return;
+        if (fresh.Count == games.Count && fresh.Zip(games, (a,b) => Paths.Equals(a.exe,b.exe) && a.name == b.name && a.engine == b.engine && a.kind == b.kind).All(equal => equal)) return;
         games.Clear(); games.AddRange(fresh); TrimArt(); DrawLibrary();
     }
     void DrawLibrary() {
@@ -256,7 +257,7 @@ public partial class Library : Form {
         list.BeginUpdate();
         try {
             list.Items.Clear();
-            foreach (var g in games.Where(g => (g.name + " " + g.engine + " " + g.kind).IndexOf(search.Text, StringComparison.OrdinalIgnoreCase) >= 0)) list.Items.Add(g);
+            foreach (var g in games.Where(MatchesSearch)) list.Items.Add(g);
             if (list.Items.Count > 0) {
                 var match = list.Items.Cast<Game>().FirstOrDefault(g => active != null && Paths.Equals(g.exe, active.exe));
                 list.SelectedItem = match ?? (Game)list.Items[0];
@@ -275,7 +276,7 @@ public partial class Library : Form {
         stop.Visible=running!=null;
         stop.Enabled=running!=null && !running.IsCancellationRequested;
         if(stop.Enabled)stop.Text="中断处理";
-        editArt.Visible=g!=null;
+        renameGame.Visible=editArt.Visible=g!=null;
         translation.Visible=g!=null && (g.engine=="MV" || g.engine=="MZ") && g.kind!="RVF";
         export.Visible=g!=null;
         export.Enabled=translation.Enabled=restore.Enabled = !busy && launching == 0;
