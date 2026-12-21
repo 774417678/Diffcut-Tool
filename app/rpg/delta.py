@@ -6,7 +6,7 @@ from collections import OrderedDict
 from threading import Lock
 import numpy as np
 from PIL import Image
-import pixels, codec
+import pixels, codec, translation
 
 HERE=Path(__file__).resolve().parent
 
@@ -86,7 +86,9 @@ def guard_empty_slot(web):
     return True
 
 
-def build(root,engine,dest,shared=False,exe=None):
+def build(root,engine,dest,shared=False,exe=None,level=3,workers=8):
+    if type(level) is not int or level not in (1,3,6,9) or type(workers) is not int or not 1<=workers<=16:
+        raise ValueError('无效的图片差分参数')
     root=Path(root).resolve(strict=True);dest=Path(dest).resolve()
     if engine not in ('MV','MZ'):raise ValueError('仅支持 RPG Maker MV/MZ')
     if os.path.lexists(dest) or root in dest.parents:raise ValueError('请选择独立、未存在的输出目录')
@@ -131,7 +133,7 @@ def build(root,engine,dest,shared=False,exe=None):
         def encode(pair):
             p,base=pair;im=rgba(p);size,ref=reference(base);w,h=im.size
             if size!=im.size:raise ValueError('图片尺寸已变化')
-            raw=im.tobytes();payload=pixels.encode(ref,raw,w,h)
+            raw=im.tobytes();payload=pixels.encode(ref,raw,w,h,level)
             import base64
             color=base64.b64encode(im.info['cgt_color']).decode('ascii')
             if len(payload)+len(color)+512>=p.stat().st_size:return None
@@ -143,7 +145,8 @@ def build(root,engine,dest,shared=False,exe=None):
             q=stage/p.relative_to(root);q.parent.mkdir(parents=True,exist_ok=True)
             with p.open('rb') as a,q.open('xb') as b:shutil.copyfileobj(a,b,1<<20)
             if q.stat().st_size!=p.stat().st_size:raise ValueError('复制失败 '+str(p))
-        with ThreadPoolExecutor(8) as pool:
+        print('无损差分 · zlib %d · %d 线程'%(level,workers),flush=True)
+        with ThreadPoolExecutor(workers) as pool:
             pairs=plan(paths,pool)
             for i,result in enumerate(pool.map(encode,pairs),1):
                 if result:
@@ -159,11 +162,20 @@ def build(root,engine,dest,shared=False,exe=None):
             (stage/nw_runtime.MARKER).write_text(key,encoding='ascii')
             (stage/nw_runtime.RECEIPT).write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding='utf8')
             print('公共 NW.js：游戏目录减少 %.2f MiB，公共库新增 %.2f MiB'%(sum(p.stat().st_size for p in excluded)/1048576,added/1048576),flush=True)
+        scripts=[]
         if members:
             if engine=='MV':guard_empty_slot(output)
             target=output/'js';shutil.copytree(HERE/'cgt-png',target/'cgt-png');shutil.copyfile(HERE/'delta-bridge.js',target/'cgt-delta.js')
             (target/'cgt-index.json').write_text(json.dumps(dict(version=2,files=members),ensure_ascii=False,separators=(',',':')),encoding='utf8')
-            (output/'index.html').write_bytes(html[:body.end()]+b'\n<script src="js/cgt-delta.js"></script>\n'+html[body.end():])
+            scripts.append(b'<script src="js/cgt-delta.js"></script>')
+        # Attach only to opted-in copies, including shared-only games with no deltas.
+        if any((stage/name).is_file() for name in ('lastLoadedTrsFile','diffcut-translation.json','ManualTransFile.json')):
+            with (output/'js'/translation.SCRIPT).open('xb') as stream:
+                stream.write(translation.BRIDGE.read_bytes())
+            scripts.append(translation.TAG)
+            print('副本已启用「加载翻译」，启动时读取游戏目录中的 JSON',flush=True)
+        if scripts:
+            (output/'index.html').write_bytes(html[:body.end()]+b'\n'+b'\n'.join(scripts)+b'\n'+html[body.end():])
         total=sum(p.stat().st_size for p in files);after=sum(p.stat().st_size for p in stage.rglob('*') if p.is_file())
         if after>=total:raise ValueError('计入运行组件后无净收益，未生成副本')
         if os.path.lexists(dest):raise FileExistsError(dest)

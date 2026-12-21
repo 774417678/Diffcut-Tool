@@ -10,8 +10,9 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.2.0.0")]
 public class Game {
  public string exe,name,engine,kind;
  public string QueueLabel {get{return name+"   /   "+engine;}}
@@ -99,7 +100,7 @@ internal static class NwDiagnostics {
           catch (System.ComponentModel.Win32Exception) { return false; }
     }
 }
-public class Library : Form {
+public partial class Library : Form {
     public static readonly string Base = AppDomain.CurrentDomain.BaseDirectory;
     public static readonly string Python = Path.Combine(Base, @"engine\unityfs-container-portable\python\python.exe");
     static StoragePaths storage = new StoragePaths();
@@ -114,24 +115,19 @@ public class Library : Form {
     readonly ListBox list = new ListBox(), jobs = new ListBox();
     readonly TextBox search = new TextBox(), log = new TextBox();
     readonly System.Threading.CancellationTokenSource update = new System.Threading.CancellationTokenSource();
-    readonly CheckBox share = new CheckBox { Text = "MV/MZ 从游戏提取并共享 NW.js（测试）", Checked = true };
-    readonly ComboBox codec = new ComboBox();
-    readonly ProgressBar progress = new ProgressBar();
+    readonly CheckBox share = new CheckBox { Text = "共享 NW.js", BackColor=Color.Transparent, Cursor=Cursors.Hand };
+    readonly Pick codec = new Pick(Presets.Unity), rpg = new Pick(Presets.Rpg);
+    readonly ProgressBar progress = new ProgressBar { MarqueeAnimationSpeed=28 };
     readonly Timer refresh = new Timer { Interval = 900 };
-    readonly Color bg = ColorTranslator.FromHtml("#10151F"), panel = ColorTranslator.FromHtml("#1B2331"),
-        text = ColorTranslator.FromHtml("#EEF4FA"), dim = ColorTranslator.FromHtml("#A5B4C9"),
-        accent = ColorTranslator.FromHtml("#63E5BD"), selected = ColorTranslator.FromHtml("#2A3549");
-    Label count, title, detail, queueTitle;
-    Button play, folder, compress, copy, discard, preview, restore;
+    Button play, folder, compress, copy, discard, preview, restore, runAll, translation;
     bool busy;
 
     public Library() {
         Text = "Diffcut Tool v" + UpdateCheck.Current;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         AutoScaleMode = AutoScaleMode.None;
-        Font = new Font("Microsoft YaHei UI", 10);
-        BackColor = bg; ForeColor = text;
-        ClientSize = new Size(1040, 700);
+        Font = Ink.Type(14);
+        ClientSize = new Size(1080, 694);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
         DoubleBuffered = true;
@@ -139,90 +135,39 @@ public class Library : Form {
             storage = StoragePaths.Load(); storage.Validate();
         } catch (Exception ex) {
             MessageBox.Show("存储目录不可用，请重新选择。\r\n" + ex.Message, Text);
-            using (var dialog = new StorageDialog(new StoragePaths())) {
+            using (var dialog = new SettingsDialog(new StoragePaths())) {
                 if (dialog.ShowDialog() != DialogResult.OK) throw new IOException("未选择可用的存储目录。");
                 storage = dialog.Result;
             }
         }
-        Put(new PictureBox { Image = Icon.ToBitmap(), SizeMode = PictureBoxSizeMode.Zoom }, 30, 18, 42, 42);
-        LabelAt("Diffcut Tool", 82, 16, 194, 48, 21, text);
-        LabelAt("v" + UpdateCheck.Current, 277, 22, 88, 37, 11, dim);
-        locations = ButtonAt("存储位置", 572, 22, 121, ChooseStorage);
-        ButtonAt("打开游戏库", 708, 22, 142, OpenLibrary);
-        ButtonAt("加入处理队列", 864, 22, 145, PickFolder, true);
-
-        count = LabelAt("游戏库", 30, 90, 348, 35, 14, text);
-        Put(search, 30, 135, 342, 30);
-        search.BackColor = selected; search.ForeColor = text; search.BorderStyle = BorderStyle.FixedSingle;
-        search.TextChanged += (s,e) => DrawLibrary();
-        Put(list, 30, 177, 342, 488);
-        list.IntegralHeight = false; list.BackColor = panel; list.ForeColor = text;
-        list.SelectionMode = SelectionMode.One;
-        list.DrawMode = DrawMode.OwnerDrawFixed; list.ItemHeight = 53; list.DrawItem += DrawGame;
-        list.SelectedIndexChanged += (s,e) => { list.Invalidate(); ShowSelection(); };
-        list.DoubleClick += (s,e) => { if (play.Enabled) Play(); };
-
-        title = LabelAt("", 407, 87, 602, 40, 17, text);
-        detail = LabelAt("", 408, 133, 598, 48, 10, dim);
-        play = ButtonAt("启动游戏", 408, 197, 140, Play, true);
-        folder = ButtonAt("打开游戏目录", 562, 197, 145, () => OpenFolder(((Game)list.SelectedItem).Root));
-
-        restore = ButtonAt("恢复本地运行库", 722, 197, 154, RestoreRuntime);
-        Put(share, 679, 253, 330, 32);
-        share.ForeColor = accent;
-        queueTitle = LabelAt("处理队列", 408, 254, 268, 32, 13, text);
-        Put(jobs, 408, 292, 600, 118);
-        jobs.IntegralHeight = false; jobs.BackColor = panel; jobs.ForeColor = text;
-        jobs.DisplayMember = "QueueLabel";
-        jobs.SelectedIndexChanged += (s,e) => ShowSelection();
-        compress = ButtonAt("处理选中", 408, 424, 138, () => RunQueue(false, false), true);
-        copy = ButtonAt("原样加入", 556, 424, 138, () => RunQueue(true, false));
-        discard = ButtonAt("移出队列", 704, 424, 138, Discard);
-        ButtonAt("处理全部", 852, 424, 156, () => RunQueue(false, true));
-        Put(codec, 408, 475, 330, 29);
-        codec.DropDownStyle = ComboBoxStyle.DropDownList;
-        codec.Items.AddRange(new object[] { "Unity · LZ4HC", "Unity · LZMA", "Unity · LZ4HC + Crunch（有损）", "Unity · LZMA + Crunch（有损）" });
-        codec.SelectedIndex = 0;
-        preview = ButtonAt("预估体积", 748, 469, 120, () => RunQueue(false, false, true));
-        Put(progress, 408, 514, 600, 5);
-        Put(log, 408, 532, 600, 132);
-        log.Multiline = true; log.ReadOnly = true; log.ScrollBars = ScrollBars.Vertical;
-        log.BackColor = panel; log.ForeColor = dim; log.BorderStyle = BorderStyle.None;
-        log.Text = "把游戏文件夹拖入窗口，选择处理或原样加入。\r\n";
-        LogStorage();
+        BuildSurface();
 
         AllowDrop = true; list.AllowDrop = true; jobs.AllowDrop = true;
         foreach (var target in new Control[] { this, list, jobs }) {
             target.DragEnter += (s,e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
             target.DragDrop += (s,e) => EnqueuePaths((string[])e.Data.GetData(DataFormats.FileDrop));
         }
-        refresh.Tick += (s,e) => RefreshLibrary();
+        refresh.Tick += (s,e) => { ApplyTheme(false); RefreshInBackground(); };
         Shown += async (s,e) => {
-            RefreshLibrary(); refresh.Start();
+            ApplyTheme(true); RefreshLibrary(); refresh.Start();
+            if (!storage.updates) return;
             var token = update.Token;
             var latest = await Task.Run(() => UpdateCheck.CheckAsync(token));
             if (latest == null || token.IsCancellationRequested || IsDisposed || Disposing) return;
-            ButtonAt("发现新版 v" + latest, 368, 22, 188, () =>
-                Process.Start(new ProcessStartInfo(UpdateCheck.ReleasePage) { UseShellExecute = true }), true);
+            if (!storage.updates) return;
+            ButtonAt("发现新版 v" + latest, 298, 20, 184, () =>
+                Process.Start(new ProcessStartInfo(UpdateCheck.ReleasePage) { UseShellExecute = true }), "active");
         };
-        FormClosing += (s,e) => { if (busy) { e.Cancel = true; Error("请等当前队列操作完成后关闭。"); } };
+        FormClosing += (s,e) => { if (busy) { e.Cancel = true; Error(running!=null?"请先点「中断处理」，待清理完成后关闭。":"请等当前游戏维护完成后关闭。"); } };
         FormClosed += (s,e) => { update.Cancel(); update.Dispose(); refresh.Dispose(); };
+        using(var process=Process.GetCurrentProcess()) {
+            if(NwDiagnostics.IsLowIntegrity(process))Append("启动器以低完整性运行。若无法打开目录或启动游戏，请检查 设置 → 目录权限。建议将可信便携包解压到普通可写目录。");
+        }
         ShowSelection();
     }
 
     T Put<T>(T control, int x, int y, int w, int h) where T : Control {
         control.SetBounds(x, y, w, h); Controls.Add(control); return control;
-    }
-    Label LabelAt(string value, int x, int y, int w, int h, int size, Color color) {
-        return Put(new Label { Text = value, AutoEllipsis = true, Font = new Font(Font.FontFamily, size), ForeColor = color,
-            TextAlign = ContentAlignment.MiddleLeft }, x, y, w, h);
-    }
-    Button ButtonAt(string label, int x, int y, int w, Action action, bool primary = false) {
-        var button = Put(new Button { Text = label, FlatStyle = FlatStyle.Flat, BackColor = primary ? accent : selected,
-            ForeColor = primary ? bg : text, Cursor = Cursors.Hand }, x, y, w, 37);
-        button.FlatAppearance.BorderSize = 0;
-        button.Click += (s,e) => { try { action(); } catch (Exception ex) { Error(ex.Message); } };
-        return button;
     }
     void Error(string message) { MessageBox.Show(this, message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
     void Append(string message) {
@@ -234,7 +179,7 @@ public class Library : Form {
         return Paths.Equals(root, path) || path.StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
     }
     static string EntryPoint(string directory) {
-        var files = Directory.GetFiles(directory, "*.exe").Where(p => !Linked(p)).OrderBy(p => p, Paths).ToArray();
+        var files = Directory.GetFiles(directory, "*.exe").Where(p => !Linked(p) && !Auxiliary(p)).OrderBy(p => p, Paths).ToArray();
         return files.FirstOrDefault(p => Directory.Exists(Path.Combine(directory, Path.GetFileNameWithoutExtension(p) + "_Data")))
             ?? files.FirstOrDefault(p => Paths.Equals(Path.GetFileName(p), "Game.exe"))
             ?? files.FirstOrDefault(p => Paths.Equals(Path.GetFileName(p), "nw.exe"))
@@ -257,21 +202,41 @@ public class Library : Form {
         }
         return EntryPoint(directory);
     }
+    int scanVersion;
+    bool scanning;
+    async void RefreshInBackground() {
+        if(scanning || IsDisposed)return;
+        scanning=true;
+        int version=scanVersion;
+        string root=GameFolder;
+        try {
+            var fresh=await Task.Run(()=>ScanLibrary(root));
+            if(!IsDisposed && version==scanVersion && Paths.Equals(root,GameFolder))ApplyScan(fresh);
+        } catch(Exception ex) {if(!IsDisposed)Append("刷新游戏库失败："+ex.Message);}
+        finally {scanning=false;}
+    }
     public void RefreshLibrary() {
+        scanVersion++;
+        ApplyScan(ScanLibrary(GameFolder));
+    }
+    static List<Game> ScanLibrary(string root) {
         var fresh = new List<Game>();
         try {
-            Directory.CreateDirectory(GameFolder);
-            if (Linked(GameFolder)) throw new IOException("游戏库必须是实际目录。");
-            foreach (var dir in Directory.GetDirectories(GameFolder).OrderBy(p => p, Paths)) {
+            Directory.CreateDirectory(root);
+            if (Linked(root)) throw new IOException("游戏库必须是实际目录。");
+            foreach (var dir in Directory.GetDirectories(root).OrderBy(p => p, Paths)) {
                 try {
                     if (Path.GetFileName(dir).StartsWith(".dt-", StringComparison.OrdinalIgnoreCase) || Linked(dir)) continue;
-                    var exe = LibraryEntry(dir);
-                    if (exe != null) fresh.Add(Game.Read(exe));
+                    foreach(var exe in Discover(dir,256))fresh.Add(Game.Read(exe));
                 } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (ArgumentException) { }
             }
-        } catch (IOException) { return; } catch (UnauthorizedAccessException) { return; }
+        } catch (IOException) { return null; } catch (UnauthorizedAccessException) { return null; }
+        return fresh;
+    }
+    void ApplyScan(List<Game> fresh) {
+        if(fresh==null)return;
         if (fresh.Count == games.Count && fresh.Zip(games, (a,b) => Paths.Equals(a.exe,b.exe) && a.engine == b.engine && a.kind == b.kind).All(equal => equal)) return;
-        games.Clear(); games.AddRange(fresh); DrawLibrary();
+        games.Clear(); games.AddRange(fresh); TrimArt(); DrawLibrary();
     }
     void DrawLibrary() {
         var active = list.SelectedItem as Game;
@@ -286,48 +251,75 @@ public class Library : Form {
         } finally { list.EndUpdate(); }
         list.Invalidate(); ShowSelection();
     }
-    void DrawGame(object sender, DrawItemEventArgs e) {
-        if (e.Index < 0 || e.Index >= list.Items.Count) return;
-        var game = (Game)list.Items[e.Index]; var r = e.Bounds;
-        bool active = e.Index == list.SelectedIndex;
-        using (var brush = new SolidBrush(active ? selected : panel)) e.Graphics.FillRectangle(brush, r);
-        if (active) using (var brush = new SolidBrush(accent)) e.Graphics.FillRectangle(brush, r.X, r.Y + 3, 3, r.Height - 6);
-        TextRenderer.DrawText(e.Graphics, game.name, Font, new Rectangle(r.X + 14, r.Y + 4, r.Width - 25, 24), text, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        TextRenderer.DrawText(e.Graphics, game.engine + "   /   " + game.kind, Font, new Point(r.X + 14, r.Y + 29), active ? accent : dim);
-    }
     void ShowSelection() {
         var g = list.SelectedItem as Game; var job = jobs.SelectedItem as Game;
-        count.Text = "游戏库   " + (search.Text.Length == 0 ? games.Count.ToString() : list.Items.Count + " / " + games.Count);
-        title.Text = g == null ? "游戏库" : g.name;
-        detail.Text = g == null ? "将游戏放入当前游戏库，或从右侧处理队列加入。" : g.engine + "   /   " + g.kind + "\r\n启动入口   " + g.Route();
+        list.Visible = list.Items.Count != 0;
+        jobs.Visible = queue.Count != 0;
+        progress.Visible=busy;
+        runAll.Enabled = !busy && queue.Count != 0;
         restore.Visible = g != null && g.Shared && g.Has(".diffcut-nw.json");
-        locations.Enabled = !busy && launching == 0;
-        restore.Enabled = !busy && launching == 0;
-        play.Enabled = !busy && launching == 0 && g != null;
+        locations.Enabled = true;
+        stop.Visible=running!=null;
+        stop.Enabled=running!=null && !running.IsCancellationRequested;
+        if(stop.Enabled)stop.Text="中断处理";
+        editArt.Visible=g!=null;
+        translation.Visible=g!=null && (g.engine=="MV" || g.engine=="MZ") && g.kind!="RVF";
+        translation.Enabled=restore.Enabled = !busy && launching == 0;
+        play.Enabled = !restoring && launching == 0 && g != null;
         folder.Enabled = g != null;
-        queueTitle.Text = "处理队列   " + queue.Count;
+        play.Visible = folder.Visible = g != null;
+        welcome.Visible = g == null;
+        compress.Visible = copy.Visible = discard.Visible = runAll.Visible = queue.Count > 0;
+        discard.Visible=queue.Count>0 && running==null;
         compress.Enabled = copy.Enabled = discard.Enabled = !busy && job != null;
-        codec.Visible = job != null && job.engine == "Unity" && Supported(job);
-        share.Enabled = !busy;
-        codec.Enabled = !busy; preview.Visible = codec.Visible; preview.Enabled = !busy;
+        bool canUnity=job!=null && job.engine=="Unity" && Supported(job);
+        codec.Visible=preview.Visible=canUnity;
+        rpg.Visible=share.Visible=job!=null && job.engine!="Unity" && Supported(job);
+        share.Enabled=rpg.Enabled=codec.Enabled=preview.Enabled=!busy;
+        Invalidate();
     }
     void PickFolder() {
         using (var picker = new FolderBrowserDialog { Description = "选择游戏根目录", ShowNewFolderButton = false })
             if (picker.ShowDialog() == DialogResult.OK) EnqueuePaths(new[] { picker.SelectedPath });
     }
-    void EnqueuePaths(IEnumerable<string> paths) {
+    async void EnqueuePaths(IEnumerable<string> paths) {
+        if(paths==null)return;
         foreach (var path in paths) {
-            try { Import(path); } catch (Exception ex) { Append(ex.Message); }
+            try {
+                var full=Path.GetFullPath(path);
+                if(ContainsPath(full,GameFolder))throw new IOException("请选择具体的游戏文件夹。");
+                var found=await Task.Run(()=>FindEntries(full));
+                if(IsDisposed)return;
+                AddEntries(full,found,null);
+            } catch (Exception ex) { if(!IsDisposed)Append(ex.Message); }
         }
+    }
+    static string[] FindEntries(string full) {
+        return Directory.Exists(full)?Discover(full,1024).ToArray():new[]{full};
     }
     public void Import(string path, string name = null) {
         var full = Path.GetFullPath(path);
         if (ContainsPath(full, GameFolder)) throw new IOException("请选择具体的游戏文件夹。");
-        string exe = Directory.Exists(full) ? LibraryEntry(full) : full;
-        if (exe == null || !exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(exe) || Linked(exe))
-            throw new IOException("找不到游戏主程序：" + full + "。可以拖入游戏的 EXE 指定入口。");
+        AddEntries(full,FindEntries(full),name);
+    }
+    void AddEntries(string full,string[] found,string name) {
+        if(ContainsPath(full,GameFolder))throw new IOException("请选择具体的游戏文件夹。");
+        if(found.Length==0)throw new IOException("未在当前目录及下级找到游戏，请直接拖入主程序："+full);
+        foreach(var entry in found) {
+            if(Paths.Equals(Path.GetFileName(entry),Game.Marker)) {
+                if(InsideLibrary(Path.GetDirectoryName(entry)))RefreshLibrary();
+                else Append("已共享的游戏请连同对应运行库迁移："+Path.GetDirectoryName(entry));
+                continue;
+            }
+            AddEntry(entry,name);
+        }
+    }
+    void AddEntry(string exe,string name) {
+        if (!exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(exe) || Linked(exe))
+            throw new IOException("找不到游戏主程序：" + exe + "。可以拖入游戏的 EXE 指定入口。");
         var game = Game.Read(exe, name);
-        if (Linked(game.Root)) throw new IOException("请拖入实际游戏目录。");
+        for(var parent=new DirectoryInfo(game.Root);parent!=null;parent=parent.Parent)
+            if(Linked(parent.FullName) || parent.Name.StartsWith(".dt-",StringComparison.OrdinalIgnoreCase))throw new IOException("请拖入实际游戏目录，不能使用链接或临时目录。");
         if (ContainsPath(GameFolder, game.Root) && !Supported(game)) { RefreshLibrary(); return; }
         if (queue.Any(g => Paths.Equals(g.exe, game.exe))) return;
         queue.Add(game); jobs.Items.Add(game); jobs.SelectedItem = game; ShowSelection();
@@ -344,34 +336,81 @@ public class Library : Form {
         Append("游戏库：" + GameFolder);
         Append("公共运行库：" + RuntimeFolder);
     }
-    void ChooseStorage() {
-        if (busy || launching != 0) return;
-        using (var dialog = new StorageDialog(storage)) {
+    void ChooseSettings() {
+        var before=storage;
+        using (var dialog = new SettingsDialog(storage,busy || launching!=0)) {
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
             storage = dialog.Result;
         }
-        search.Clear(); games.Clear(); DrawLibrary(); RefreshLibrary(); LogStorage();
+        if (before.level!=storage.level) rpg.SelectedIndex=Array.IndexOf(Presets.Levels,storage.level);
+        if (before.unity!=storage.unity) codec.SelectedIndex=storage.unity;
+        if (before.share!=storage.share) share.Checked=storage.share;
+        ApplyTheme(true);
+        if (!Paths.Equals(before.Games,GameFolder)) {
+            search.Clear(); games.Clear(); TrimArt(); DrawLibrary(); RefreshLibrary(); LogStorage();
+        }
+        Append(running!=null ? "设置已保存，本批参数不变，下批生效。" : "设置已保存。");
     }
     void OpenLibrary() { Directory.CreateDirectory(GameFolder); OpenFolder(GameFolder); }
-    static void OpenFolder(string path) { Process.Start("explorer.exe", "\"" + path + "\""); }
+    async void ManageTranslation() {
+        var g=list.SelectedItem as Game;
+        if(busy || launching!=0 || g==null || !translation.Visible)return;
+        try {
+            string core=g.engine=="MV"?"rpg_core.js":"rmmz_core.js";
+            string js=g.Has("www/js/"+core)?"www/js/":"js/";
+            bool installed=g.Has(js+"cgt-translation.js") || g.Has(js+"cgt-mtool.js"), off=g.Has("diffcut-translation.off");
+            string source=null, action="import";
+            using(var d=new Form {Text="加载翻译 · "+g.name,Font=Font,ClientSize=new Size(494,217),
+                AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,
+                MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false}) {
+                var select=new TileButton(installed?"替换 JSON…":"导入 JSON…","primary",null,delegate {
+                    using(var picker=new OpenFileDialog {Title="选择本地翻译 JSON",Filter="JSON 译表|*.json",RestoreDirectory=true,InitialDirectory=g.Root}) {
+                        if(picker.ShowDialog(d)!=DialogResult.OK)return;
+                        source=picker.FileName;d.DialogResult=DialogResult.OK;
+                    }
+                });
+                var toggle=new TileButton(off?"启用译表":"停用译表","normal",null,delegate {action=off?"enable":"disable";d.DialogResult=DialogResult.OK;});
+                var cancel=new TileButton("取消","quiet",null,()=>d.DialogResult=DialogResult.Cancel);
+                var status=new Label {Text=(!installed?"尚未接入译表":off?"译表已停用":"已开启译表读取")+"   ·   "+g.name,Tag="accent",AutoEllipsis=true};
+                var info=new Label {Text="请先关闭游戏。选择 UTF-8 JSON（原文 → 译文，最大 32 MiB）。\r\n首次导入会备份并修改所选游戏的启动页面，建议选择副本。\r\n替换前备份旧译表，不改数据库或存档。下次启动游戏生效。"};
+                status.SetBounds(22,20,450,25);info.SetBounds(22,58,455,84);
+                select.SetBounds(22,155,148,40);toggle.SetBounds(180,155,132,40);cancel.SetBounds(365,155,104,40);
+                toggle.Enabled=installed;
+                d.Controls.AddRange(new Control[]{select,toggle,cancel,status,info});d.CancelButton=cancel;
+                d.HandleCreated+=(s,e)=>ink.Apply(d);
+                if(d.ShowDialog(this)!=DialogResult.OK)return;
+            }
+            if(!ValidSelectedFolder(g.Root) || Linked(g.exe) || Game.Read(g.exe).engine!=g.engine)
+                throw new IOException("游戏目录发生变化，请重新选择。");
+            await ApplyTranslation(g,action,source);
+        } catch(Exception ex) { if(!IsDisposed)Error(ex.Message); }
+    }
+    internal async Task ApplyTranslation(Game game,string action,string source) {
+        if(busy || launching!=0 || !InsideLibrary(game.Root) || Linked(game.exe))throw new IOException("请选择游戏库中的可用副本。");
+        restoring=busy=true;ShowSelection();
+        try {
+            Append("加载翻译  "+game.name);
+            await RunPython("rpg/translation.py",new {root=game.Root,engine=game.engine,action,source});
+        } finally {restoring=busy=false;ShowSelection();}
+    }
     async void RestoreRuntime() {
         var g = list.SelectedItem as Game;
         if (busy || g == null || !g.Shared) return;
         if (MessageBox.Show(this, "请先关闭该游戏。按清单恢复原运行程序和依赖？\r\n" + g.name + "\r\n保留图片差分、存档、公共库和追溯清单。", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return;
-        busy = true; ShowSelection();
+        restoring=busy=true; ShowSelection();
         try {
-            if (Linked(GameFolder) || Linked(g.Root) || Linked(g.exe)) throw new IOException("不能恢复到链接目录。");
+            if (!InsideLibrary(g.Root) || Linked(g.exe)) throw new IOException("不能恢复到链接目录。");
             await RunPython("rpg/nw_runtime.py", new { root=g.Root, key=g.RuntimeKey(), rollback=true });
             RefreshLibrary();
         } catch (Exception ex) { Error(ex.Message); }
-        finally { busy = false; ShowSelection(); }
+        finally { restoring=busy=false; ShowSelection(); }
     }
     async void Play() {
         var g = list.SelectedItem as Game;
-        if (g == null || busy || launching != 0) return;
+        if (g == null || restoring || launching != 0) return;
         launching++; ShowSelection();
         try {
-            if (!Paths.Equals(Path.GetDirectoryName(g.Root), GameFolder.TrimEnd('\\')) || Linked(GameFolder) || Linked(g.Root) || Linked(g.exe))
+            if (!InsideLibrary(g.Root) || Linked(g.exe))
                 throw new IOException("游戏必须位于当前游戏库。");
             string key = null;
             if (g.Shared) {
@@ -412,35 +451,46 @@ public class Library : Form {
         for (int n = 2; Directory.Exists(path) || File.Exists(path); n++) path = Path.Combine(GameFolder, name + " (" + n + ")");
         return path;
     }
-    static void CopyDirectory(string source, string dest) {
-        if (Linked(source)) throw new IOException("不支持链接目录：" + source);
-        Directory.CreateDirectory(dest);
-        foreach (var file in Directory.GetFiles(source)) {
-            if (Linked(file)) throw new IOException("不支持链接文件：" + file);
-            File.Copy(file, Path.Combine(dest, Path.GetFileName(file)));
+    async Task ProcessGame(Game g, bool raw, bool dry, Batch batch) {
+        var stage=Path.Combine(GameFolder,".dt-"+Guid.NewGuid().ToString("N").Substring(0,16));
+        if(Directory.Exists(stage))throw new IOException("临时目录已存在，请重试。");
+        Directory.CreateDirectory(stage);
+        var cacheStage=Path.Combine(RuntimeFolder,Path.GetFileName(stage));
+        bool creatingRuntime=batch.Shared && !raw && g.engine!="Unity";
+        if(creatingRuntime) {
+            try {
+                if(Linked(RuntimeFolder) || Directory.Exists(cacheStage))throw new IOException("公共库暂存路径不可用。");
+                Directory.CreateDirectory(cacheStage);
+            } catch { Directory.Delete(stage);throw; }
         }
-        foreach (var dir in Directory.GetDirectories(source)) CopyDirectory(dir, Path.Combine(dest, Path.GetFileName(dir)));
+        var work=BuildCopy(g,raw,dry,batch,stage);
+        // C# 5 cannot await in finally. Settle the worker, clean up, then propagate its result.
+        await Task.WhenAny(work);
+        await CleanupStage(stage);
+        if(creatingRuntime)await CleanupStage(cacheStage);
+        await work;
     }
-    async Task ProcessGame(Game g, bool raw, bool dry, int option) {
+    async Task BuildCopy(Game g,bool raw,bool dry,Batch batch,string stage) {
+        var token=batch.Token;
+        int option=batch.Codec;
         bool unity = g.engine == "Unity";
         string originalName = Path.GetFileName(g.Root);
         if (originalName.StartsWith(".dt-", StringComparison.OrdinalIgnoreCase)) throw new IOException("目录名使用了工具保留前缀 .dt-。");
         string suffix = raw ? "" : unity ? "-UnityFS" : "-Delta";
-        var stage = Path.Combine(GameFolder, ".dt-" + Guid.NewGuid().ToString("N"));
-        // Keep partially written copies outside the scanned set until publication.
-        Directory.CreateDirectory(stage);
-        var output = Path.Combine(stage, originalName + suffix);
-        try {
-            if (raw) await Task.Run(() => CopyDirectory(g.Root, output));
+        var output = Path.Combine(stage,"out");
+        {
+            token.ThrowIfCancellationRequested();
+            if (raw) await Task.Run(() => CopyTree(g.Root,output,token,new byte[1024*1024]),token);
             else {
-                object input = unity ? (object)new { root=g.Root, exe=Path.GetFileName(g.exe), dest=output, lzma=option%2==1, crunch=option>1, preview=dry }
-                    : new { root=g.Root, engine=g.engine, dest=output, shared=share.Checked, exe=Path.GetFileName(g.exe) };
-                await RunPython(unity ? "unity.py" : "rpg/delta.py", input);
+                object input = unity ? (object)new { root=g.Root, exe=Path.GetFileName(g.exe), dest=output, lzma=option%2==1, crunch=option>1, preview=dry, quality=batch.Quality, threads=batch.Threads }
+                    : new { root=g.Root, engine=g.engine, dest=output, shared=batch.Shared, exe=Path.GetFileName(g.exe), level=batch.Level, workers=batch.Workers };
+                await RunPython(unity ? "unity.py" : "rpg/delta.py", input,token,stage);
             }
+            token.ThrowIfCancellationRequested();
             if (dry) return;
             var exe = Path.Combine(output, Path.GetFileName(g.exe));
             var marker = Path.Combine(output, Game.Marker);
-            if (!raw && !unity && share.Checked && File.Exists(marker)) {
+            if (!raw && !unity && batch.Shared && File.Exists(marker)) {
                 if (!Paths.Equals(LibraryEntry(output), marker) || Game.Read(marker).engine != g.engine || File.Exists(exe))
                     throw new IOException("无法验证公共运行库入口。");
             } else {
@@ -451,23 +501,30 @@ public class Library : Form {
                     File.WriteAllText(manifest, Path.GetFileName(exe), Encoding.UTF8);
             }
             var final = FreeDestination(originalName + suffix);
+            token.ThrowIfCancellationRequested();
             Directory.Move(output, final);
             Append("已加入游戏库  " + Path.GetFileName(final));
-        } finally { Directory.Delete(stage, true); }
+        }
     }
-    async Task RunPython(string script, object input) {
+    async Task RunPython(string script, object input, System.Threading.CancellationToken token=default(System.Threading.CancellationToken),string stage=null) {
         var start=new ProcessStartInfo(Python, "-B -X utf8 -u " + script) { WorkingDirectory=Base, UseShellExecute=false, CreateNoWindow=true,
             RedirectStandardOutput=true, RedirectStandardError=true, RedirectStandardInput=true, StandardOutputEncoding=Encoding.UTF8, StandardErrorEncoding=Encoding.UTF8 };
         start.EnvironmentVariables.Remove("PYTHONHOME"); start.EnvironmentVariables.Remove("PYTHONPATH");
-        using (var p = Process.Start(start)) {
+        start.EnvironmentVariables.Remove("DIFFCUT_STAGE");
+        if(stage!=null)start.EnvironmentVariables["DIFFCUT_STAGE"]=stage;
+        token.ThrowIfCancellationRequested();
+        using (var p = Process.Start(start))
+        using (var group = stage==null ? null : new WorkerGroup(p))
+        using (var registration = group==null ? default(System.Threading.CancellationTokenRegistration) : token.Register(group.Stop)) {
             var error = p.StandardError.ReadToEndAsync();
             using (var writer = new StreamWriter(p.StandardInput.BaseStream, new UTF8Encoding(false))) await writer.WriteLineAsync(Json.Serialize(input));
             string line;
             while ((line = await p.StandardOutput.ReadLineAsync()) != null) Append(line);
             var message = await error;
             await Task.Run(() => p.WaitForExit());
+            token.ThrowIfCancellationRequested();
             if (message.Length > 0) Append(message.TrimEnd());
-            if (p.ExitCode != 0) throw new IOException("处理失败。返回码 " + p.ExitCode);
+            if (p.ExitCode != 0) throw new IOException(script=="rpg/translation.py" && message.Length>0?message.Trim():"处理失败。返回码 " + p.ExitCode);
         }
     }
     public async Task ProcessQueue(bool raw, bool all, bool dry = false) {
@@ -475,10 +532,12 @@ public class Library : Form {
         var chosen = jobs.SelectedItem as Game;
         var pending = all ? queue.ToArray() : chosen == null ? new Game[0] : new[] { chosen };
         if (pending.Length == 0) return;
-        int option = codec.SelectedIndex;
-        busy = true; ShowSelection(); progress.Style = ProgressBarStyle.Marquee;
+        running=new System.Threading.CancellationTokenSource();
+        var batch=new Batch(this,running.Token);
+        busy = true; ShowSelection();
         try {
             foreach (var game in pending) {
+                if(batch.Token.IsCancellationRequested)break;
                 Append("开始  " + game.name);
                 try {
                     if (Linked(GameFolder) || !File.Exists(game.exe) || Linked(game.exe) || Linked(game.Root)) throw new IOException("找不到可用的游戏目录或文件。");
@@ -487,23 +546,31 @@ public class Library : Form {
                     var now = Game.Read(game.exe);
                     if (dry && !(Supported(now) && now.engine == "Unity")) continue;
                     if (raw && ContainsPath(GameFolder, now.Root)) { Append("游戏已在内部目录。"); }
-                    else await ProcessGame(now, raw || !Supported(now), dry, option);
+                    else await ProcessGame(now, raw || !Supported(now), dry, batch);
                     if (!dry) { queue.Remove(game); jobs.Items.Remove(game); RefreshLibrary(); }
-                } catch (Exception ex) { Append(game.name + "：" + ex.Message); }
+                } catch (Exception ex) {
+                    if(batch.Token.IsCancellationRequested)break;
+                    Append(game.name + "：" + ex.Message);
+                }
             }
         } finally {
-            busy = false; progress.Style = ProgressBarStyle.Continuous;
+            if(batch.Token.IsCancellationRequested)Append("已中断。已完成的游戏保留，未完成任务仍在队列中。");
+            running.Dispose();running=null;
+            busy = false;
             if (jobs.Items.Count > 0 && jobs.SelectedIndex < 0) jobs.SelectedIndex = 0;
             ShowSelection();
         }
     }
     void RunQueue(bool raw, bool all, bool dry = false) { StartQueue(raw, all, dry); }
     async void StartQueue(bool raw, bool all, bool dry) {
-        if (!raw && !dry && codec.SelectedIndex > 1 && (all ? queue.Any(g => g.engine == "Unity" && Supported(g)) : codec.Visible)
+        var targets=all ? queue : new List<Game> { jobs.SelectedItem as Game };
+        if (!raw && !dry && codec.SelectedIndex > 1 && targets.Any(g=>g!=null && Supported(g) && g.engine=="Unity")
             && MessageBox.Show(this, "Crunch 会有损重编码 Unity 纹理。继续？", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return;
         await ProcessQueue(raw, all, dry);
     }
     [STAThread] static void Main() {
+        AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling",false);
+        AppContext.SetSwitch("Switch.System.IO.BlockLongPaths",false);
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
         try { Application.Run(new Library()); }
         catch (Exception ex) { MessageBox.Show(ex.Message, "Diffcut Tool", MessageBoxButtons.OK, MessageBoxIcon.Error); }

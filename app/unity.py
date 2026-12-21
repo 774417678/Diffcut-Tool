@@ -5,7 +5,11 @@ if __name__=='__main__':
  os.chdir(base);sys.path.insert(0,str(base));sys.argv=[str(base/'pack.py'),'--root',str(root),'--yes']
  if cfg.get('dest'):sys.argv.extend(['--dest',cfg['dest']])
  if cfg.get('lzma'):sys.argv.append('--lzma')
- if cfg.get('crunch'):sys.argv.append('--crunch')
+ if cfg.get('crunch'):
+  quality,threads=cfg.get('quality',255),cfg.get('threads',6)
+  if type(quality) is not int or not 1<=quality<=255 or type(threads) is not int or not 1<=threads<=16:
+   raise ValueError('无效的 Crunch 参数')
+  sys.argv.extend(['--crunch','--quality',str(quality),'--threads',str(threads)])
  if cfg.get('preview'):sys.argv.append('--dry-run')
  import pack
  match=pack.locate(root)

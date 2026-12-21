@@ -28,6 +28,12 @@ internal static class UpdateCheck {
 
     // Run even proxy discovery off the UI thread. No Git installation or account needed.
     internal static async Task<Version> CheckAsync(CancellationToken token, HttpMessageHandler handler = null) {
+        Version latest = await LatestAsync(token, handler).ConfigureAwait(false);
+        return latest != null && latest > Current ? latest : null;
+    }
+
+    // A successful check may return the current (or an older) release. Only errors return null.
+    internal static async Task<Version> LatestAsync(CancellationToken token, HttpMessageHandler handler = null) {
         try {
             using (var http = new HttpClient(handler ?? new HttpClientHandler {
                 AllowAutoRedirect = false, UseCookies = false, SslProtocols = SslProtocols.Tls12
@@ -38,8 +44,7 @@ internal static class UpdateCheck {
                 http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
                 using (var response = await http.GetAsync(Endpoint, token).ConfigureAwait(false)) {
                     if (!response.IsSuccessStatusCode) return null;
-                    Version latest = ParseStable(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
-                    return latest != null && latest > Current ? latest : null;
+                    return ParseStable(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
                 }
             }
         } catch (Exception) {

@@ -546,6 +546,9 @@ def _probe_with_copy(dirpath, exe):
 
 def make_stage(dest):
     """在目标旁边建临时目录；某些安全策略会禁止特定二进制写入游戏目录，逐级降级。"""
+    if os.environ.get('DIFFCUT_STAGE') == str(dest.parent):
+        # Launcher jobs own this tree. A cancelled build must not leave a fallback elsewhere.
+        return Path(tempfile.mkdtemp(prefix='build-', dir=dest.parent))
     trials = [dest.parent,
               Path(__file__).resolve().parent,
               Path(os.environ.get('TEMP', str(Path.home()))),
@@ -995,7 +998,8 @@ def main():
             if unsafe:
                 hr('  为安全起见跳过这些流：%s' % ', '.join(sorted(unsafe)))
             hr('编码纹理…')
-            where = choose_scratch(root, exe, args.scratch)
+            scratch_root = dest.parent if os.environ.get('DIFFCUT_STAGE') == str(dest.parent) else args.scratch
+            where = choose_scratch(root, exe, scratch_root)
             if where is None:
                 raise SystemExit(
                     'crunch_x64.exe 在所有候选目录都无法写文件（通常是被杀毒软件或\n'

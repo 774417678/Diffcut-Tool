@@ -31,7 +31,7 @@ class CandidateIndex:
             self.buckets[key].append(index)
 
 
-def encode(a,b,w,h):
+def encode(a,b,w,h,level=3):
     size=codec._size(w,h)
     if len(a)!=size or len(b)!=size:raise ValueError('Incorrect pixel length')
     if a==b:return codec.encode(a,b,w,h)
@@ -47,7 +47,7 @@ def encode(a,b,w,h):
         body=b''.join(parts);mode=1;length=len(body)
     else:
         body=x;mode=0;length=size
-    data=zlib.compress(body,3)
+    data=zlib.compress(body,level)
     return codec._HEADER.pack(codec._MAGIC,1,mode,32,w,h,size,length,len(data),codec._digest(a),codec._digest(b))+data
 
 

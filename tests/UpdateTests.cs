@@ -28,6 +28,11 @@ class UpdateTests : HttpMessageHandler {
         return "{\"tag_name\":\"" + tag + "\",\"draft\":false,\"prerelease\":false}";
     }
     static void Main() {
+        foreach(var tag in new[]{"v2.1.0","v2.0.0","v2.10.0", "bad"}) {
+            var result=UpdateCheck.LatestAsync(CancellationToken.None,new UpdateTests{body=Stable(tag),status=HttpStatusCode.OK}).GetAwaiter().GetResult();
+            if((result==null?"bad":"v"+result)!=tag)throw new Exception("manual version or error state");
+        }
+        Expect(Stable("v2.2.0"), "2.2.0"); // Upgrade path from the previous public launcher.
         Expect(Stable("v2.10.0"), "2.10.0");
         Expect(Stable("2.1.1"), "2.1.1");
         foreach (var tag in new[] {"v2.1.0", "v2.0.99", "v3.0.0-rc1", "v3.1", "v3.0.0.1", "v3.0.0/other"}) Expect(Stable(tag));

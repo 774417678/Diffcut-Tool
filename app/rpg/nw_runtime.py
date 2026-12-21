@@ -100,7 +100,10 @@ def publish(key, sources):
     if os.path.lexists(folder):
         verify(folder, key)
         return 0
-    with tempfile.TemporaryDirectory(dir=CACHE, prefix='.nw-') as tmp:
+    stage_tag = Path(os.environ.get('DIFFCUT_STAGE', '')).name
+    scratch = CACHE / stage_tag if re.fullmatch(r'\.dt-[0-9a-f]{16}', stage_tag) else CACHE
+    directory(scratch)
+    with tempfile.TemporaryDirectory(dir=scratch, prefix='.nw-') as tmp:
         stage = Path(tmp) / key
         stage.mkdir()
         def copy(name):

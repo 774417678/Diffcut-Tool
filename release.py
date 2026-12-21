@@ -27,7 +27,7 @@ with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=5) as bun
             relative = file.relative_to(app)
             if '__pycache__' in relative.parts:
                 continue
-            if name == 'rpg' and relative.parts[1] not in ('delta.py', 'nw_runtime.py', 'nwjs.json', 'codec.py', 'pixels.py', 'delta-bridge.js', 'cgt-png'):
+            if name == 'rpg' and relative.parts[1] not in ('delta.py', 'nw_runtime.py', 'nwjs.json', 'codec.py', 'pixels.py', 'delta-bridge.js', 'translation-bridge.js', 'translation.py', 'cgt-png'):
                 continue
             assert file.suffix.lower() not in {'.rvf', '.cgtd', '.rgssad', '.rgss3a', '.rmmzsave'}
             bundle.write(file, prefix + relative.as_posix())
