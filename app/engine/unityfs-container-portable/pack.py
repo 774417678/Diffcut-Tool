@@ -249,7 +249,10 @@ def classify(data):
         if p.suffix in keep_suffix or p.name in skip_name:
             kept.append(p)
             continue
-        if is_serialized(p):
+        # The manager is required to mount a player archive. Its validated
+        # SerializedFile header is enough for lossless packing, even if the
+        # installed UnityPy cannot materialize that editor's object tables.
+        if (p.name == 'globalgamemanagers' and _serialized_revision(p)) or is_serialized(p):
             nodes.append((p.name, p, 4))
         else:
             kept.append(p)
@@ -280,8 +283,68 @@ def _lzma_block_unpack(data):
     return ch.decompress_lzma(data)
 
 
+def bundle_format(version):
+    """Select a new player archive, not the layout of an existing bundle."""
+    match = re.fullmatch(r'([0-9]{1,4})\.([0-9]{1,3})\.([0-9]{1,4})(?:[abfpxc][0-9]+(?:c[0-9]+)?)?',
+                         version if isinstance(version, str) else '')
+    if not match:
+        raise ValueError('无法确定 UnityFS 格式，Unity 版本异常: %r' % version)
+    v = tuple(map(int, match.groups()))
+    if not (v[0] == 5 and 3 <= v[1] <= 6 or 2017 <= v[0] <= 2023 or v[0] == 6000):
+        raise ValueError('未支持的 Unity 播放器版本: %s' % version)
+    if v < (2019, 4, 15):
+        return 6
+    return 7 if v < (2022, 2, 0) else 8
+
+
+def _info_offset(end, fmt):
+    return end if fmt == 6 else (end + 15) & ~15
+
+
+def _serialized_revision(path):
+    # Read the original SerializedFile metadata, not a parser's fallback version.
+    with path.open('rb') as f:
+        head = f.read(112)
+    if len(head) < 20:
+        return None
+    metadata, size, fmt, offset = struct.unpack_from('>4I', head)
+    if not 9 <= fmt <= 23 or head[16] not in (0, 1):
+        return None
+    start = 20
+    if fmt >= 22:
+        if len(head) < 48:
+            return None
+        metadata, size, offset = struct.unpack_from('>IQQ', head, 20)
+        start = 48
+    if size != path.stat().st_size or not start + metadata <= offset <= size:
+        return None
+    raw, sep, _ = head[start:start + metadata].partition(b'\0')
+    if not sep or not raw.isascii():
+        return None
+    return raw.decode('ascii')
+
+
+def player_revision(nodes, previous=None):
+    files = {name: path for name, path, flag in nodes if flag == 4}
+    primary = files.get('globalgamemanagers')
+    revision = _serialized_revision(primary) if primary else None
+    if revision in (None, '', '0.0.0'):
+        # Only use other player-owned root nodes; bundled third-party assets may differ.
+        choices = {_serialized_revision(path) for name, path in files.items()
+                   if re.fullmatch(r'globalgamemanagers\.assets|level[0-9]+|resources\.assets|sharedassets[0-9]+\.assets', name)}
+        choices -= {None, '', '0.0.0'}
+        if len(choices) > 1:
+            raise ValueError('序列化文件中的 Unity 版本不一致，已停止打包。')
+        revision = next(iter(choices), previous)
+    if not revision:
+        raise ValueError('无法读取 Unity 播放器版本，请检查 globalgamemanagers 和游戏资源。')
+    fmt = bundle_format(revision)
+    hr('Unity %s → UnityFS v%d（%s）' % (revision, fmt, '紧接头部' if fmt == 6 else '头后 16 字节对齐'))
+    return revision
+
+
 def build_bundle(nodes, out_path, version, level=9, codec='lz4hc', progress=None):
-    """nodes: [(name, Path, flag)] -> UnityFS v7。
+    """nodes: [(name, Path, flag)] -> UnityFS v6/v7/v8。
     codec: 'lz4hc'（默认，128 KiB 块）或 'lzma'（4 MiB 块，更小但解码更慢）。
     """
     lz4 = _lz4()
@@ -295,7 +358,8 @@ def build_bundle(nodes, out_path, version, level=9, codec='lz4hc', progress=None
         z = lz4.compress(b, mode='high_compression', compression=level, store_size=False)
         return z, 3
 
-    header = b'UnityFS\0' + struct.pack('>I', 7) + b'5.x.x\x00' + version.encode() + b'\x00'
+    fmt = bundle_format(version)
+    header = b'UnityFS\0' + struct.pack('>I', fmt) + b'5.x.x\x00' + version.encode() + b'\x00'
     table, entries = [], []
     raw_offset = 0
     bar = progress or Progress(sum(n[1].stat().st_size for n in nodes), '打包中')
@@ -320,7 +384,7 @@ def build_bundle(nodes, out_path, version, level=9, codec='lz4hc', progress=None
         info += struct.pack('>I', len(entries))
         info += b''.join(struct.pack('>QQI', o, n, k) + s.encode() + b'\0' for o, n, k, s in entries)
         zinfo = lz4.compress(info, store_size=False)
-        align = (len(header) + 20 + 15) // 16 * 16
+        align = _info_offset(len(header) + 20, fmt)
         total = align + len(zinfo) + data.tell()
         with Path(out_path).open('xb') as out:
             out.write((header + struct.pack('>QIII', total, len(zinfo), len(info), 0x42)).ljust(align, b'\0'))
@@ -343,12 +407,14 @@ def verify_bundle(path, nodes, progress=None):
     lz4 = _lz4()
     with Path(path).open('rb') as f:
         assert _cstr(f) == 'UnityFS', '签名错误'
-        f.read(4)
+        fmt, = struct.unpack('>I', f.read(4))
         _cstr(f)
-        _cstr(f)
+        version = _cstr(f)
+        if fmt != bundle_format(version):
+            raise ValueError('UnityFS 格式与播放器版本不匹配')
         total, zlen, dlen, flags = struct.unpack('>QIII', f.read(20))
         assert total == Path(path).stat().st_size and flags == 0x42, '头部不一致'
-        f.seek((f.tell() + 15) // 16 * 16)
+        f.seek(_info_offset(f.tell(), fmt))
         info = lz4.decompress(f.read(zlen), uncompressed_size=dlen)
         cnt, = struct.unpack_from('>I', info, 16)
         table = iter(struct.iter_unpack('>IIH', info[20:20 + 10 * cnt]))
@@ -867,6 +933,15 @@ def main():
         hr('!! 没有可打包的 SerializedFile / .resS，可能不是 Windows 独立构建。')
         return 4
 
+    if not args.loose:
+        try:
+            if not any(name == 'globalgamemanagers' and flag == 4 for name, _, flag in nodes):
+                raise ValueError('globalgamemanagers 无效，无法生成可启动的 UnityFS 容器。')
+            version = player_revision(nodes)
+        except ValueError as exc:
+            hr('!! %s' % exc)
+            return 4
+
     other = [p for p in root.rglob('*') if p.is_file()
              and not is_void(root, p.relative_to(root))
              and p not in {n[1] for n in nodes}
@@ -981,13 +1056,6 @@ def main():
 
         if not args.loose:
             hr('生成 data.unity3d…')
-            version = '2021.1.29f1'
-            try:
-                import UnityPy
-                gg = next(n[1] for n in nodes if n[0] == 'globalgamemanagers')
-                version = getattr(UnityPy.load(gg.read_bytes()).file, 'unity_version', version) or version
-            except Exception:
-                pass
             build_bundle(bundle_nodes, stage / data.name / 'data.unity3d', version,
                          codec='lzma' if args.lzma else 'lz4hc')
             hr('校验归档…')
@@ -996,9 +1064,12 @@ def main():
             for name, _, _ in nodes:
                 (stage / name).unlink(missing_ok=True)
 
-        stats = {'root': str(root), 'dest': str(dest), 'crunch': args.crunch,
+        stats = {'format': 'unityfs-container', 'version': 1,
+                 'root': str(root), 'dest': str(dest), 'crunch': args.crunch,
                  'container_codec': 'lzma' if args.lzma else 'lz4hc',
                  'nodes': len(nodes), 'copied': copied,
+                 'unity_version': None if args.loose else version,
+                 'unityfs_version': None if args.loose else bundle_format(version),
                  'source_bytes': src_total,
                  'seconds': round(time.perf_counter() - start, 1)}
         out_files = [p for p in stage.rglob('*') if p.is_file()]

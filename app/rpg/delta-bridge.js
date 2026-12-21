@@ -261,7 +261,8 @@ function install(win,api) {
 }
 if(typeof window!=='undefined' && window.document){
     var dir=decodeURIComponent(window.location.pathname.replace(/^\/(?=[A-Za-z]:)/,''));
-    var web=window.location.protocol==='file:' ? path.dirname(dir) : path.join(path.dirname(process.execPath),/^\/?www\//i.test(dir)?'www':'');
+    var appRoot=process.env.DIFFCUT_NW_ROOT || path.dirname(process.execPath);
+    var web=window.location.protocol==='file:' ? path.dirname(dir) : path.join(appRoot,/^\/?www\//i.test(dir)?'www':'');
     install(window,create(web));
 } else if(typeof module!=='undefined')module.exports={decode:decode,create:create,install:install};
 })();

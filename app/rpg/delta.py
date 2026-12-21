@@ -86,7 +86,7 @@ def guard_empty_slot(web):
     return True
 
 
-def build(root,engine,dest):
+def build(root,engine,dest,shared=False,exe=None):
     root=Path(root).resolve(strict=True);dest=Path(dest).resolve()
     if engine not in ('MV','MZ'):raise ValueError('仅支持 RPG Maker MV/MZ')
     if os.path.lexists(dest) or root in dest.parents:raise ValueError('请选择独立、未存在的输出目录')
@@ -100,7 +100,17 @@ def build(root,engine,dest):
            and not any(part.lower()=='save' for part in p.relative_to(web/'img').parts[:-1])
            and p.suffix.lower() in ('.rpgmvp','.png_','.png') and p.stat().st_size>620]
     paths.sort(key=lambda p:p.as_posix())
-    if not paths:raise ValueError('未找到可处理的 PNG 图片')
+    if (root/'.diffcut-nw').exists() or (root/'.diffcut-nw.json').exists():raise ValueError('请选择未共享的原版游戏')
+    key=None;excluded=set();added=0;reason='未启用共享'
+    if shared:
+        import nw_runtime
+        try:
+            receipt,excluded,added=nw_runtime.prepare(root,engine,exe,files)
+            key=receipt['key']
+        except (ValueError,OSError,KeyError) as exc:
+            reason=str(exc)
+            print('保留游戏自带运行库：'+reason,flush=True)
+    if not paths and not key:raise ValueError('未找到可处理的 PNG 图片')
     print('正在分析图片',len(paths),flush=True)
     dest.parent.mkdir(parents=True,exist_ok=True);stage=dest.parent/('.delta-'+uuid.uuid4().hex);stage.mkdir()
     try:
@@ -139,21 +149,29 @@ def build(root,engine,dest):
                 if result:
                     m,p=result;members.append(m);replaced.add(p)
                 if i%500==0:print('差分还原校验',i,'/',len(pairs),flush=True)
-            if not members:raise ValueError('没有可节省空间的图片，未生成副本')
+            if not members and not key:raise ValueError('没有可节省空间的图片，未生成副本')
             print('复制原始基准图、音频、数据库、程序和存档',flush=True)
-            list(pool.map(copy,(p for p in files if p not in replaced)))
+            list(pool.map(copy,(p for p in files if p not in replaced and p not in excluded)))
         for folder in directories:
+            if key and folder.relative_to(root).parts[0].lower() in ('locales','swiftshader'):continue
             (stage/folder.relative_to(root)).mkdir(parents=True,exist_ok=True)
-        if engine=='MV':guard_empty_slot(output)
-        target=output/'js';shutil.copytree(HERE/'cgt-png',target/'cgt-png');shutil.copyfile(HERE/'delta-bridge.js',target/'cgt-delta.js')
-        (target/'cgt-index.json').write_text(json.dumps(dict(version=2,files=members),ensure_ascii=False,separators=(',',':')),encoding='utf8')
-        (output/'index.html').write_bytes(html[:body.end()]+b'\n<script src="js/cgt-delta.js"></script>\n'+html[body.end():])
+        if key:
+            (stage/nw_runtime.MARKER).write_text(key,encoding='ascii')
+            (stage/nw_runtime.RECEIPT).write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding='utf8')
+            print('公共 NW.js：游戏目录减少 %.2f MiB，公共库新增 %.2f MiB'%(sum(p.stat().st_size for p in excluded)/1048576,added/1048576),flush=True)
+        if members:
+            if engine=='MV':guard_empty_slot(output)
+            target=output/'js';shutil.copytree(HERE/'cgt-png',target/'cgt-png');shutil.copyfile(HERE/'delta-bridge.js',target/'cgt-delta.js')
+            (target/'cgt-index.json').write_text(json.dumps(dict(version=2,files=members),ensure_ascii=False,separators=(',',':')),encoding='utf8')
+            (output/'index.html').write_bytes(html[:body.end()]+b'\n<script src="js/cgt-delta.js"></script>\n'+html[body.end():])
         total=sum(p.stat().st_size for p in files);after=sum(p.stat().st_size for p in stage.rglob('*') if p.is_file())
         if after>=total:raise ValueError('计入运行组件后无净收益，未生成副本')
         if os.path.lexists(dest):raise FileExistsError(dest)
         stage.rename(dest)
-        print('差分图片 %d 张，净节省 %.2f MiB (%.2f%%)'%(len(members),(total-after)/1048576,100*(1-after/total)),flush=True)
-        return dict(ok=True,engine=engine,dest=str(dest),deltas=len(members),before=total,after=after)
+        status=('已新建公共库' if added else '已复用公共库') if key else '未共享：'+reason
+        print('差分图片 %d 张，游戏目录减少 %.2f MiB (%.2f%%)；%s'%(len(members),(total-after)/1048576,100*(1-after/total),status),flush=True)
+        if key:print('扣除公共库新增空间后净节省 %.2f MiB'%round((total-after-added)/1048576,2),flush=True)
+        return dict(ok=True,engine=engine,dest=str(dest),deltas=len(members),before=total,after=after,runtime=key,added=added)
     finally:
         if stage.exists():shutil.rmtree(stage)
 

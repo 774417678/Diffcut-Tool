@@ -1,6 +1,10 @@
 /checks/
 /app/Games/
 /app/game/
+/app/runtime/
+/app/diffcut-paths.json
+/Game.ico
+/*.zip.sha256
 /app/engine/unityfs-container-portable/python/
 /app/engine/unityfs-container-portable/crunch/*.exe
 *.exe
