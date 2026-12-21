@@ -12,19 +12,29 @@ public sealed class StoragePaths {
     public bool share { get; set; }
     public int level { get; set; }
     public int workers { get; set; }
+    public int webp { get; set; }
+    public int webpMethod { get; set; }
+    public int webpQuality { get; set; }
+    public bool audioEnabled { get; set; }
+    public int audioQuality { get; set; }
     public int unity { get; set; }
     public int quality { get; set; }
     public int threads { get; set; }
     public StoragePaths() {
         game = "game"; theme = "system";
         updates = doubleClick = share = true;
-        level = 3; workers = 8; quality = 255; threads = 6;
+        level = 9; workers = 10; webp = 1; webpMethod = 6; webpQuality = 92;
+        unity = 1; quality = 255; threads = 6; audioEnabled = false; audioQuality = 7;
     }
     internal void Normalize() {
         if (theme != "light" && theme != "dark") theme = "system";
-        if (level != 1 && level != 3 && level != 6 && level != 9) level = 3;
-        if (workers < 1 || workers > 16) workers = 8;
-        if (unity < 0 || unity > 3) unity = 0;
+        if (level != 1 && level != 3 && level != 6 && level != 9) level = 9;
+        if (workers < 1 || workers > 16) workers = 10;
+        if (webp < 0 || webp > 2) webp = 1;
+        if (webpMethod < 0 || webpMethod > 6) webpMethod = 6;
+        if (webpQuality < 0 || webpQuality > 100) webpQuality = 92;
+        if (unity < 0 || unity > 3) unity = 1;
+        if (audioQuality < 1 || audioQuality > 9) audioQuality = 7;
         if (quality < 1 || quality > 255) quality = 255;
         if (threads < 1 || threads > 16) threads = 6;
     }
@@ -74,7 +84,7 @@ public sealed class StoragePaths {
         try {
             Normalize();
             File.WriteAllText(temp, Json.Serialize(new { game=Portable(Games), theme, updates, doubleClick,
-                level, workers, share, unity, quality, threads }));
+                level, workers, share, webp, webpMethod, webpQuality, audioEnabled, audioQuality, unity, quality, threads }));
             if (File.Exists(Settings)) File.Replace(temp, Settings, null);
             else File.Move(temp, Settings);
         } finally { if (File.Exists(temp)) File.Delete(temp); }

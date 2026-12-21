@@ -60,7 +60,10 @@ public partial class Library {
             int index=list.IndexFromPoint(e.Location);
             if(index>=0){ list.SelectedIndex=index;editArt.PerformClick(); }
         };
-        restore=ButtonAt("恢复运行库",700,218,97,RestoreRuntime,"normal",null,44);
+        export=ButtonAt("导出游戏",700,218,97,ExportGame,"normal",null,44);
+        restore=ButtonAt("恢复运行库",653,142,102,RestoreRuntime,"active",null,32);
+        ((TileButton)restore).OnBanner=true;
+        tip.SetToolTip(export,"导出到新目录，合回运行库或完全还原游戏结构");
         tip.SetToolTip(translation,"为选中的 MV/MZ 游戏导入、替换或停用本地 JSON 译表");
         tip.SetToolTip(restore,"恢复本地运行库");
         jobs.ItemHeight=37;jobs.DisplayMember="QueueLabel";jobs.DrawItem+=DrawJob;
@@ -168,7 +171,7 @@ public partial class Library {
         } else {
             Avatar(g,game,385,110,62);
             Ink.Write(g,game.engine+"   /   "+game.kind,small,new Rectangle(464,108,186,24),ink.Violet);
-            Ink.Write(g,game.name,heroFont,new Rectangle(462,133,294,42),ink.Text);
+            Ink.Write(g,game.name,heroFont,new Rectangle(462,133,restore.Visible?185:294,42),ink.Text);
             string route=game.Shared?"公共 NW.js":game.Route();
             Ink.Write(g,"启动入口    "+route,Font,new Rectangle(386,181,351,24),ink.Muted);
         }

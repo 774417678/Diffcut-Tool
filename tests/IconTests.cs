@@ -24,7 +24,7 @@ class IconTests {
     static async Task Run(){
         Check(!Directory.Exists("game") && !File.Exists("diffcut-paths.json"),"run in empty directory");
         File.WriteAllText("diffcut-paths.json","{\"game\":\"game\"}");
-        var p=StoragePaths.Load();Check(p.updates && p.share && p.level==3,"legacy defaults");
+        var p=StoragePaths.Load();Check(p.updates && p.share && p.level==9 && p.workers==10 && p.webp==1 && p.webpMethod==6 && p.webpQuality==92 && p.unity==1 && !p.audioEnabled && p.audioQuality==7 && p.threads==6 && p.quality==255 && p.doubleClick && p.theme=="system","legacy defaults");
         p.updates=false;p.theme="light";p.Save();
         string a=Path.GetFullPath("game/One/Example"),b=Path.GetFullPath("game/Two/Example");
         foreach(var dir in new[]{a,b}){

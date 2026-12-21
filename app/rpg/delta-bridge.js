@@ -58,9 +58,9 @@ function readFile(file) {
 }
 function json(file) { return JSON.parse(raw.sync.call(fs,file,'utf8').replace(/^\uFEFF/,'')); }
 function encrypted(name) {return /\.(rpgmvp|png_)$/i.test(name);}
-function create(web) {
+function create(web, pngRoot) {
     web=path.resolve(web);
-    var PNG=require(path.join(web,'js/cgt-png/png.js')).PNG;
+    var PNG=require(path.join(pngRoot || path.join(web,'js'),'cgt-png/png.js')).PNG;
     var index=json(path.join(web,'js/cgt-index.json')), entries=new Map(), key;
     var hits=Object.create(null), errors=[], cache=new Map(), pending=new Map(), used=0;
     var stats={decoded:0,baseReads:0,cacheHits:0,bytes:0};
@@ -259,10 +259,14 @@ function install(win,api) {
     }
     win.CgtDelta=api;return api;
 }
-if(typeof window!=='undefined' && window.document){
-    var dir=decodeURIComponent(window.location.pathname.replace(/^\/(?=[A-Za-z]:)/,''));
+function attach(win, pngRoot) {
+    var dir=decodeURIComponent(win.location.pathname.replace(/^\/(?=[A-Za-z]:)/,''));
     var appRoot=process.env.DIFFCUT_NW_ROOT || path.dirname(process.execPath);
-    var web=window.location.protocol==='file:' ? path.dirname(dir) : path.join(appRoot,/^\/?www\//i.test(dir)?'www':'');
-    install(window,create(web));
-} else if(typeof module!=='undefined')module.exports={decode:decode,create:create,install:install};
+    var web=win.location.protocol==='file:' ? path.dirname(dir) : path.join(appRoot,/^\/?www\//i.test(dir)?'www':'');
+    return install(win,create(web,pngRoot));
+}
+if(typeof module!=='undefined' && module.exports && typeof __filename==='string' && path.basename(__filename)==='delta-bridge.js') {
+    module.exports={decode:decode,create:create,install:install,attach:function(win){return attach(win,__dirname);}};
+} else if(typeof window!=='undefined' && window.document) attach(window);
+else if(typeof module!=='undefined')module.exports={decode:decode,create:create,install:install};
 })();

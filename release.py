@@ -19,7 +19,7 @@ with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=5) as bun
     bundle.mkdir(prefix + 'game')
     for notice in ('LICENSE', 'THIRD_PARTY_NOTICES.md'):
         bundle.write(project / notice, prefix + notice)
-    for name in ('Diffcut Tool.exe', 'engine', 'rpg', 'unity.py', 'README.md'):
+    for name in ('Diffcut Tool.exe', 'engine', 'rpg', 'unity.py', 'update.py', 'README.md'):
         item = app / name
         for file in (item.rglob('*') if item.is_dir() else [item]):
             if not file.is_file():

@@ -7,14 +7,18 @@ using System.Windows.Forms;
 internal sealed class SettingsDialog : Form {
     Ink ink;
     readonly Pick theme=new Pick("跟随系统","白天","黑夜"), level=new Pick(Presets.Rpg), unity=new Pick(Presets.Unity);
+    readonly CheckBox audioEnabled=new CheckBox();
+    readonly Pick audioQuality=new Pick("Q1 · 最小体积","Q2 · 空间优先","Q3 · 紧凑","Q4 · 节省空间","Q5 · 均衡","Q6 · 高音质","Q7 · 高保真（推荐）","Q8 · 更高保真","Q9 · 最高保真");
+    readonly Pick webp=new Pick("关闭 · 仅差分","无损 WebP","有损 WebP");
+    readonly NumericUpDown method=new NumericUpDown(), webQuality=new NumericUpDown();
     readonly NumericUpDown workers=new NumericUpDown(), threads=new NumericUpDown(), quality=new NumericUpDown();
     readonly CheckBox updates=new CheckBox(), twice=new CheckBox(), shared=new CheckBox();
     readonly TextBox path=new TextBox();
-    readonly TileButton[] tabs=new TileButton[3];
+    readonly TileButton[] tabs=new TileButton[4];
     readonly Timer watch=new Timer { Interval=1500 };
     readonly string[] modes={"system","light","dark"};
-    readonly string[] names={"启动器","RPG Maker","Unity"};
-    readonly string[] tips={"界面与游戏库","MV / MZ  ·  无损图片差分","UnityFS  ·  容器与纹理"};
+    readonly string[] names={"启动器","RPG Maker","Unity","RPG 音频"};
+    readonly string[] tips={"界面与游戏库","MV / MZ  ·  图片压缩","UnityFS  ·  容器与纹理","MV / MZ  ·  音频压缩"};
     readonly Font heading=Ink.Type(21,true), small=Ink.Type(13);
     TileButton browse;
     int page;
@@ -35,10 +39,19 @@ internal sealed class SettingsDialog : Form {
         checkUpdate.Enabled=true;checkUpdate.Text="检查更新";
         updateStatus=latest==null?"检查失败，请重试":latest>UpdateCheck.Current?"发现新版 v"+latest:
             latest==UpdateCheck.Current?"已是最新版 v"+latest:"本地高于 v"+latest;
-        release.Visible=latest==null || latest>UpdateCheck.Current;
+        available = latest!=null && latest>UpdateCheck.Current ? latest : null;
+        release.Text=available==null?"打开发布页":"增量更新";
+        release.Visible=latest==null || available!=null;
         Invalidate();
     }
+    Version available;
+    internal Version RequestedUpgrade;
     void OpenRelease() {
+        if (available!=null) {
+            if (locked) { MessageBox.Show(this,"请等待当前操作结束。"); return; }
+            if (MessageBox.Show(this,"返回主窗口检查增量包？未保存的设置将被放弃。",Text,MessageBoxButtons.OKCancel)!=DialogResult.OK) return;
+            RequestedUpgrade=available; DialogResult=DialogResult.Cancel; return;
+        }
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(UpdateCheck.ReleasePage){UseShellExecute=true}); }
         catch(Exception ex) {MessageBox.Show(this,ex.Message+"\r\n"+UpdateCheck.ReleasePage,Text);}
     }
@@ -67,14 +80,24 @@ internal sealed class SettingsDialog : Form {
         path.ReadOnly=locked;browse.Enabled=!locked;
         permissions=ButtonAt("目录权限…","normal",552,244,126,delegate {DirectoryLabels.Show(this);});
         permissions.OnPaper=true;permissions.Enabled=!locked;
-        Place(level,462,96,216); Number(workers,174,16); Check(shared,"从游戏提取并共享 NW.js（测试）",251);
+        Place(level,462,82,216); Number(workers,128,16);
+        Place(webp,462,174,216);Number(method,220,6);Number(webQuality,266,100);
+        webp.Name="WebP";method.Name="WebPMethod";webQuality.Name="WebPQuality";
+        method.Minimum=webQuality.Minimum=0;
+        webp.Changed=()=>{method.Enabled=webQuality.Enabled=webp.SelectedIndex!=0;Invalidate();};
+        Check(shared,"从游戏提取并共享 NW.js（测试）",351);
+        Check(audioEnabled,"压缩 Ogg Vorbis 音频（有损）",82);
+        audioEnabled.Name="AudioEnabled";audioQuality.Name="AudioQuality";
+        Place(audioQuality,422,131,256);
+        audioEnabled.CheckedChanged+=(s,e)=>{audioQuality.Enabled=audioEnabled.Checked;Invalidate();};
+        audioQuality.Changed=()=>Invalidate();
         Place(unity,420,96,258);Number(quality,183,255); Number(threads,245,16);
         unity.Changed=()=>{quality.Enabled=threads.Enabled=unity.SelectedIndex>=2;Invalidate();};
         theme.Changed=()=>Apply(true);
         ButtonAt("重置此页","quiet",20,421,135,()=>LoadPage(new StoragePaths(),page));
         CancelButton=ButtonAt("取消","normal",478,421,99,()=>DialogResult=DialogResult.Cancel);
         AcceptButton=ButtonAt("保存设置","primary",588,421,124,SaveSettings);
-        for(int i=0;i<3;i++)LoadPage(input,i);
+        for(int i=0;i<tabs.Length;i++)LoadPage(input,i);
         SelectPage(0);Shown+=(s,e)=>{Apply(true);watch.Start();};
         watch.Tick+=(s,e)=>Apply(false);
     }
@@ -85,23 +108,28 @@ internal sealed class SettingsDialog : Form {
     }
     void LoadPage(StoragePaths input,int n) {
         if(n==0){theme.SelectedIndex=Array.IndexOf(modes,input.theme);updates.Checked=input.updates;twice.Checked=input.doubleClick;path.Text=locked?savedPath:input.game;}
-        if(n==1){level.SelectedIndex=Array.IndexOf(Presets.Levels,input.level);workers.Value=input.workers;shared.Checked=input.share;}
+        if(n==1){level.SelectedIndex=Array.IndexOf(Presets.Levels,input.level);workers.Value=input.workers;shared.Checked=input.share;
+            webp.SelectedIndex=input.webp;method.Value=input.webpMethod;webQuality.Value=input.webpQuality;}
+        if(n==3){audioEnabled.Checked=input.audioEnabled;audioQuality.SelectedIndex=input.audioQuality-1;audioQuality.Enabled=audioEnabled.Checked;}
         if(n==2){unity.SelectedIndex=input.unity;quality.Value=input.quality;threads.Value=input.threads;}
     }
     void SaveSettings() {
         try {
             var next=new StoragePaths {game=path.Text,theme=modes[theme.SelectedIndex],updates=updates.Checked,doubleClick=twice.Checked,
                 share=shared.Checked,level=Presets.Levels[level.SelectedIndex],workers=(int)workers.Value,
+                webp=webp.SelectedIndex,webpMethod=(int)method.Value,webpQuality=(int)webQuality.Value,
+                audioEnabled=audioEnabled.Checked,audioQuality=audioQuality.SelectedIndex+1,
                 unity=unity.SelectedIndex,quality=(int)quality.Value,threads=(int)threads.Value};
             next.Save();Result=next;DialogResult=DialogResult.OK;
         } catch(Exception ex){SelectPage(0);MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);}
     }
     void SelectPage(int n) {
         page=n;
-        for(int i=0;i<3;i++){tabs[i].StyleKey=n==i?"active":"quiet";tabs[i].Invalidate();}
+        for(int i=0;i<tabs.Length;i++){tabs[i].StyleKey=n==i?"active":"quiet";tabs[i].Invalidate();}
         permissions.Visible=theme.Visible=updates.Visible=twice.Visible=path.Visible=browse.Visible=n==0;
-        level.Visible=workers.Visible=shared.Visible=n==1;
+        level.Visible=workers.Visible=shared.Visible=webp.Visible=method.Visible=webQuality.Visible=n==1;
         unity.Visible=quality.Visible=threads.Visible=n==2;
+        audioEnabled.Visible=audioQuality.Visible=n==3;
         Invalidate();
     }
     void Place(Control c,int x,int y,int w) {
@@ -136,13 +164,24 @@ internal sealed class SettingsDialog : Form {
             Ink.Fill(g,ink.Field,new Rectangle(216,295,362,37),9);
             note(locked?"处理或启动期间暂不能切换目录。压缩参数从下一批起生效。":"相对路径以启动器目录为准。切换位置不会移动已有游戏。",345);
         } else if(page==1) {
-            label("差分压缩等级",96);label("图片处理线程数  ·  1–16",174);
-            Ink.Fill(g,ink.Field,new Rectangle(551,174,127,37),9);
-            note("等级越高通常耗时越长，所有等级均逐像素无损校验。",137);
-            note("并行数越高，占用的内存越多。",213);
-            note("仅复用本地游戏自带的运行库，不联网下载。",294);
-            note("如需让副本保留自己的运行库，请取消勾选。",319);
-            note("游戏库中选中 MV/MZ 游戏，点「加载翻译」导入本地 JSON。",352);
+            label("无损差分等级 · zlib",82);label("图片处理线程数  ·  1–16",128);
+            label("独立图片 · WebP",174);label("WebP 压缩级别  ·  0–6",220);
+            label("WebP 压缩质量  ·  0–100",266);
+            foreach(int y in new[]{128,220,266})Ink.Fill(g,ink.Field,new Rectangle(551,y,127,37),9);
+            note(webp.SelectedIndex==0?"关闭时只做图片差分。启用后仅替换体积变小的独立图片。":
+                 webp.SelectedIndex==1?"无损时质量控制压缩力度，不降低画质。逐像素校验。":
+                 "有损仅处理图片、背景和标题等目录。质量越高，细节越多。",306);
+            note("级别越高通常越慢。差分图及其基准图不转码。",328);
+        } else if(page==3) {
+            label("音质 · 可变码率",131);
+            int q=audioQuality.SelectedIndex+1;
+            note(audioEnabled.Checked?(q<=3?"空间优先：也会重编码中等码率音乐，可能听出音质下降。":"Q 值越高，通常保留的细节越多，体积也越大。") : "关闭后原样复制音频，不改变音质或文件格式。",181);
+            note(audioEnabled.Checked && q<=3?"仅无循环标记时，允许补齐最多 2 毫秒的尾部静音。":"推荐 Q7。偏向保真，但不等于无损。",205);
+            label("自动保护",233);
+            note("保留声道、采样率和循环标记，跳过低码率与短音效。",272);
+            note("只有复核通过且至少缩小 5% 才替换副本中的音频。",296);
+            note("需 FFmpeg（libvorbis），未找到时保留原音频。",336);
+            note("从 tools/ffmpeg 或系统 PATH 读取，不随包分发。",359);
         } else {
             label("默认压缩方案",96);
             note("LZ4HC 读取快；LZMA 更侧重压缩率。",138);

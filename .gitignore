@@ -17,3 +17,10 @@ __pycache__/
 *.pyc
 .delta-user/
 .rvf-user/
+/android/.gradle/
+/android/.idea/
+/android/local.properties
+/android/**/build/
+*.apk
+*.keystore
+*.jks

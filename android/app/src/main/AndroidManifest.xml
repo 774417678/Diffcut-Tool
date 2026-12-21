@@ -1,0 +1,19 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.diffcut.mobile" android:versionCode="4" android:versionName="0.3.1">
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+    <application android:label="Diffcut Tool" android:icon="@drawable/icon" android:allowBackup="false"
+        android:usesCleartextTraffic="false" android:hardwareAccelerated="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".MainActivity" android:screenOrientation="sensorLandscape" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <activity android:name=".PadEditor" android:exported="false" android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"/>
+        <activity android:name=".PlayerActivity" android:screenOrientation="sensorLandscape" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"/>
+    </application>
+</manifest>

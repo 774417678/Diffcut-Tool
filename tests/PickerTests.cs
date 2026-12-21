@@ -65,7 +65,7 @@ class PickerTests {
                 } catch(Exception err){ check.SetException(err);d.Close(); }
             }));
             Button(f,"设置").PerformClick();await check.Task;
-            var saved=StoragePaths.Load();Check(saved.unity==3 && saved.level==9 && saved.theme=="dark","saved values");
+            var saved=StoragePaths.Load();Check(saved.unity==3 && saved.level==9 && saved.theme=="dark" && saved.webp==2 && saved.webpMethod==0 && saved.webpQuality==97 && !saved.audioEnabled && saved.audioQuality==2,"saved values");
             foreach(var name in new[]{"Unity","MV"}) {
                 Console.WriteLine("Queue: "+name);
                 var root=Path.Combine(Library.Base,"fixtures",name);
@@ -85,13 +85,30 @@ class PickerTests {
             await Task.Delay(60);
             foreach(var page in new[]{"RPG Maker","Unity","启动器"}) {
                 Console.WriteLine("Clicking: "+page);Button(d,page).PerformClick();
-                var p=Current(d);
+                var p=d.Controls.OfType<Pick>().Single(x=>x.Visible && x.Name!="WebP");
+                if(page=="RPG Maker") {
+                    var w=(Pick)d.Controls["WebP"];
+                    var m=(NumericUpDown)d.Controls["WebPMethod"];var q=(NumericUpDown)d.Controls["WebPQuality"];
+                    Check(w.SelectedIndex==1 && m.Enabled && q.Enabled && m.Value==6 && q.Value==92,"WebP defaults");
+                    for(int i=0;i<=2;i++){await Choose(w,i);Check(m.Enabled==(i>0) && q.Enabled==(i>0),"WebP toggle");}
+                    m.Value=0;q.Value=97;Button(d,"重置此页").PerformClick();
+                    Check(w.SelectedIndex==1 && m.Enabled && m.Value==6 && q.Value==92,"WebP reset");
+                    await Choose(w,2);m.Value=0;q.Value=97;
+                }
                 for(int n=0;n<(page=="启动器"?3:4);n++) {
                     await Choose(p,n);
                     if(page=="Unity")Check(d.Controls.OfType<NumericUpDown>().Where(c=>c.Visible).All(c=>c.Enabled==(n>=2)),"Crunch controls");
                 }
                 await Choose(p,-1);
             }
+            Button(d,"RPG 音频").PerformClick();
+            var enabled=(CheckBox)d.Controls["AudioEnabled"];var audio=Current(d);
+            Check(!enabled.Checked && !audio.Enabled && audio.SelectedIndex==6 && audio.Text.StartsWith("Q7"),"audio default off, Q7");
+            enabled.Checked=true;
+            for(int i=0;i<9;i++) {await Choose(audio,i);Check(audio.Text.StartsWith("Q"+(i+1)),"audio quality");}
+            enabled.Checked=false;Check(!audio.Enabled,"audio disabled");
+            Button(d,"重置此页").PerformClick();Check(!enabled.Checked && !audio.Enabled && audio.SelectedIndex==6,"audio reset");
+            enabled.Checked=true;await Choose(audio,1);enabled.Checked=false;
             Button(d,"保存设置").PerformClick();
     }
     [STAThread] static void Main() {

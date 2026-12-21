@@ -36,11 +36,13 @@ internal sealed class WorkerGroup : IDisposable {
 public partial class Library {
     // Immutable for an entire batch, including the items that have not started yet.
     sealed class Batch {
-        internal readonly int Codec, Quality, Threads, Level, Workers;
+        internal readonly int Codec, Quality, Threads, Level, Workers, WebP, WebPMethod, WebPQuality, Audio;
         internal readonly bool Shared;
         internal readonly CancellationToken Token;
         internal Batch(Library ui,CancellationToken token) {
             Codec=ui.codec.SelectedIndex;Quality=storage.quality;Threads=storage.threads;
+            Audio=storage.audioEnabled?storage.audioQuality:0;
+            WebP=storage.webp;WebPMethod=storage.webpMethod;WebPQuality=storage.webpQuality;
             Level=Presets.Levels[ui.rpg.SelectedIndex];Workers=storage.workers;Shared=ui.share.Checked;Token=token;
         }
     }

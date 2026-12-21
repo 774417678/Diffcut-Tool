@@ -12,7 +12,7 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("2.2.0.0")]
+[assembly: AssemblyVersion("2.4.2.0")]
 public class Game {
  public string exe,name,engine,kind;
  public string QueueLabel {get{return name+"   /   "+engine;}}
@@ -29,13 +29,19 @@ public class Game {
   if(g.engine=="MV"||g.engine=="MZ"){
    var core=g.engine=="MV"?"rpg_core.js":"rmmz_core.js";
    var js=g.Has("www/js/"+core)?"www/js/":"js/";
-   if(g.Has(js+"cgt-index.json")&&g.Has(js+"cgt-delta.js"))g.kind="Delta";
-   if(g.Shared)g.kind=g.kind=="Delta"?"Delta + 公共 NW.js":"公共 NW.js";
+   if(g.Has(js+"cgt-index.json")&&(g.Has(js+"cgt-delta.js") || g.ExternalLoader))g.kind="Delta";
+   if(g.Has(js+"cgt-webp.json"))g.kind=g.kind=="Delta"?"Delta + WebP":"WebP";
+   if(g.Has(js+"cgt-audio.json"))g.kind=g.kind=="原版"?"音频":g.kind+" + 音频";
+   if(g.ExternalLoader)g.kind="DCTool 裁剪版";
+   if(g.Shared)g.kind=g.kind=="原版"?"公共 NW.js":g.kind+" + 公共 NW.js";
   }
   if(g.kind=="原版"&&(g.Has("Start-RVF.cmd")||g.Has("Audio.rvf")||g.Has("game.rvf")))g.kind="RVF";
   return g;
  }
  public const string Marker=".diffcut-nw";
+ public bool ExternalLoader {get{return (engine=="MV" || engine=="MZ") && Has(".diffcut-loader");}}
+ public bool HasDelta {get{return Has("js/cgt-index.json") || Has("www/js/cgt-index.json");}}
+ public bool ProcessedRpg {get{return ExternalLoader || kind=="Delta" || kind=="Delta + WebP" || kind=="WebP" || kind=="音频" || kind.EndsWith(" + 音频",StringComparison.Ordinal);}}
  public bool Shared { get {return String.Equals(Path.GetFileName(exe),Marker,StringComparison.OrdinalIgnoreCase);} }
  public string RuntimeKey(){
   if(!Shared || new FileInfo(exe).Length>80 || (File.GetAttributes(exe)&FileAttributes.ReparsePoint)!=0)throw new IOException("公共运行库标识无效。");
@@ -48,12 +54,19 @@ public class Game {
   if(!File.Exists(exe))throw new IOException("找不到游戏程序，请重新添加。");var now=Read(exe);if(now.kind!=kind||now.engine!=engine)throw new IOException("游戏文件发生变动，请重新添加。");
   var p=new ProcessStartInfo(exe){WorkingDirectory=Root,UseShellExecute=false};
   p.EnvironmentVariables.Remove("DIFFCUT_NW_ROOT");
+  p.EnvironmentVariables.Remove("DIFFCUT_RPG_HOME");
+  if(ExternalLoader){
+   var home=Path.Combine(Library.Base,"rpg");
+   if(Shared || !HasDelta || !File.Exists(Path.Combine(home,"delta-bridge.js")) || !File.Exists(Path.Combine(home,"cgt-png","png.js")))
+    throw new IOException("DCTool 差分加载组件或游戏索引不完整，请检查工具版本与导出文件。");
+   p.EnvironmentVariables["DIFFCUT_RPG_HOME"]=home;
+  }
   if(Shared){
    if(verifiedKey!=RuntimeKey() || (engine!="MV" && engine!="MZ") || !Has("package.json") || Has("nw.dll"))throw new IOException("公共运行库或游戏入口未通过校验。");
    p.FileName=Path.Combine(Library.RuntimeFolder,verifiedKey,"nw.exe");
    p.EnvironmentVariables["DIFFCUT_NW_ROOT"]=Root;
   }
-  if(kind=="Delta" || Shared){
+  if(ProcessedRpg || Shared){
    var profile=Path.Combine(Root,".delta-user");var temp=Path.Combine(profile,"temp");
    try{Directory.CreateDirectory(temp);Directory.CreateDirectory(Path.Combine(profile,"profile"));}
    catch(UnauthorizedAccessException){
@@ -156,7 +169,7 @@ public partial class Library : Form {
             if (latest == null || token.IsCancellationRequested || IsDisposed || Disposing) return;
             if (!storage.updates) return;
             ButtonAt("发现新版 v" + latest, 298, 20, 184, () =>
-                Process.Start(new ProcessStartInfo(UpdateCheck.ReleasePage) { UseShellExecute = true }), "active");
+                Upgrade(latest), "active");
         };
         FormClosing += (s,e) => { if (busy) { e.Cancel = true; Error(running!=null?"请先点「中断处理」，待清理完成后关闭。":"请等当前游戏维护完成后关闭。"); } };
         FormClosed += (s,e) => { update.Cancel(); update.Dispose(); refresh.Dispose(); };
@@ -264,7 +277,8 @@ public partial class Library : Form {
         if(stop.Enabled)stop.Text="中断处理";
         editArt.Visible=g!=null;
         translation.Visible=g!=null && (g.engine=="MV" || g.engine=="MZ") && g.kind!="RVF";
-        translation.Enabled=restore.Enabled = !busy && launching == 0;
+        export.Visible=g!=null;
+        export.Enabled=translation.Enabled=restore.Enabled = !busy && launching == 0;
         play.Enabled = !restoring && launching == 0 && g != null;
         folder.Enabled = g != null;
         play.Visible = folder.Visible = g != null;
@@ -339,7 +353,10 @@ public partial class Library : Form {
     void ChooseSettings() {
         var before=storage;
         using (var dialog = new SettingsDialog(storage,busy || launching!=0)) {
-            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            if (dialog.ShowDialog(this) != DialogResult.OK) {
+                if(dialog.RequestedUpgrade!=null) Upgrade(dialog.RequestedUpgrade);
+                return;
+            }
             storage = dialog.Result;
         }
         if (before.level!=storage.level) rpg.SelectedIndex=Array.IndexOf(Presets.Levels,storage.level);
@@ -483,7 +500,8 @@ public partial class Library : Form {
             if (raw) await Task.Run(() => CopyTree(g.Root,output,token,new byte[1024*1024]),token);
             else {
                 object input = unity ? (object)new { root=g.Root, exe=Path.GetFileName(g.exe), dest=output, lzma=option%2==1, crunch=option>1, preview=dry, quality=batch.Quality, threads=batch.Threads }
-                    : new { root=g.Root, engine=g.engine, dest=output, shared=batch.Shared, exe=Path.GetFileName(g.exe), level=batch.Level, workers=batch.Workers };
+                    : new { root=g.Root, engine=g.engine, dest=output, shared=batch.Shared, exe=Path.GetFileName(g.exe), level=batch.Level, workers=batch.Workers,
+                            webp=batch.WebP, webp_method=batch.WebPMethod, webp_quality=batch.WebPQuality, audio=batch.Audio };
                 await RunPython(unity ? "unity.py" : "rpg/delta.py", input,token,stage);
             }
             token.ThrowIfCancellationRequested();
@@ -494,7 +512,7 @@ public partial class Library : Form {
                 if (!Paths.Equals(LibraryEntry(output), marker) || Game.Read(marker).engine != g.engine || File.Exists(exe))
                     throw new IOException("无法验证公共运行库入口。");
             } else {
-                if (!File.Exists(exe) || (!raw && Game.Read(exe).kind != (unity ? "UnityFS" : "Delta")))
+                if (!File.Exists(exe) || (!raw && (unity ? Game.Read(exe).kind!="UnityFS" : !Game.Read(exe).ProcessedRpg)))
                     throw new IOException("无法验证成品启动程序。");
                 var manifest = Path.Combine(output, ".diffcut-entry");
                 if (!Paths.Equals(LibraryEntry(output), exe) || !Paths.Equals(EntryPoint(output), exe))
@@ -524,7 +542,7 @@ public partial class Library : Form {
             await Task.Run(() => p.WaitForExit());
             token.ThrowIfCancellationRequested();
             if (message.Length > 0) Append(message.TrimEnd());
-            if (p.ExitCode != 0) throw new IOException(script=="rpg/translation.py" && message.Length>0?message.Trim():"处理失败。返回码 " + p.ExitCode);
+            if (p.ExitCode != 0) throw new IOException((script=="rpg/translation.py" || script=="rpg/delta.py") && message.Length>0?message.Trim():"处理失败。返回码 " + p.ExitCode);
         }
     }
     public async Task ProcessQueue(bool raw, bool all, bool dry = false) {
@@ -562,10 +580,18 @@ public partial class Library : Form {
         }
     }
     void RunQueue(bool raw, bool all, bool dry = false) { StartQueue(raw, all, dry); }
+    internal const string DistributionWarning="严禁将裁剪后的RPG Maker游戏直接分发，必须使用导出游戏。\r\n请勿将有损压缩后的游戏进行分发。";
     async void StartQueue(bool raw, bool all, bool dry) {
         var targets=all ? queue : new List<Game> { jobs.SelectedItem as Game };
         if (!raw && !dry && codec.SelectedIndex > 1 && targets.Any(g=>g!=null && Supported(g) && g.engine=="Unity")
             && MessageBox.Show(this, "Crunch 会有损重编码 Unity 纹理。继续？", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+        if (!raw && !dry && targets.Any(g=>g!=null && Supported(g) && g.engine!="Unity")) {
+            var warning=(storage.webp==2 ? "图片：有损 WebP（质量 "+storage.webpQuality+"）。\r\n" : "")
+                +(storage.audioEnabled ? "音频：Vorbis Q"+storage.audioQuality+(storage.audioQuality<=3 ? "，将尝试重编码中等码率音乐，可能听出音质下降。\r\n" : "，按源码率筛选。\r\n") : "");
+            if(warning.Length>0)warning+="有损处理不可逆，完全还原也无法恢复原始画质或音质。\r\n";
+            if (MessageBox.Show(this,DistributionWarning+"\r\n\r\n"+warning+"原游戏不变。继续处理？",
+                Text,MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK) return;
+        }
         await ProcessQueue(raw, all, dry);
     }
     [STAThread] static void Main() {
