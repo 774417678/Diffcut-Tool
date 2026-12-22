@@ -167,9 +167,10 @@ def full_update(root, archive, digest, old, new, restart=None):
                     backup = None
                     if target.exists():
                         with target.open('rb') as src, staged.open('rb') as dst:
-                            if target.stat().st_size==info.file_size and hashlib.file_digest(src,'sha256').digest()==hashlib.file_digest(dst,'sha256').digest():
-                                staged.unlink()
-                                continue
+                            same = target.stat().st_size==info.file_size and hashlib.file_digest(src,'sha256').digest()==hashlib.file_digest(dst,'sha256').digest()
+                        if same:
+                            staged.unlink()
+                            continue
                         backup = work/f'old{i}'
                         shutil.copy2(target,backup)
                     plan.append((target,staged,backup))
