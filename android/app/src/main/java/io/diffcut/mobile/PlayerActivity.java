@@ -14,6 +14,8 @@ public final class PlayerActivity extends Activity {
     private FrameLayout layout;
     private WebView web;
     private GamePad pad;
+    private LinkedSaves saves;
+    private boolean saveNotice;
     private String id;
     private int keySize;
     private int dp(int n) { return Math.round(n*getResources().getDisplayMetrics().density); }
@@ -33,8 +35,23 @@ public final class PlayerActivity extends Activity {
             try {
                 GameTree tree=new GameTree(this,Uri.parse(getIntent().getStringExtra("tree")));
                 String host="g"+id+".diffcut.invalid";
-                GameClient client=new GameClient(tree,host,getAssets());
-                runOnUiThread(()->{ if(!isFinishing()&&!isDestroyed()) start(client,host); });
+                LinkedSaves link=tree.linkedSaves(message->runOnUiThread(()->{
+                    if(!isFinishing()&&!isDestroyed() && !saveNotice) {
+                        saveNotice=true;
+                        Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+                        layout.postDelayed(()->saveNotice=false,4500);
+                    }
+                }));
+                GameClient client=new GameClient(tree,host,getAssets(),link!=null);
+                runOnUiThread(()->{ if(!isFinishing()&&!isDestroyed()) {
+                    saves=link;
+                    if(link!=null) start(client,host);
+                    else new AlertDialog.Builder(this).setTitle("游戏目录尚未授权写入")
+                        .setMessage("要将游戏存档同步到 save，请返回游戏库，在目录设置中重新授权 DiffcutTool。继续以旧模式启动时，本次存档仅保留在应用内。")
+                        .setPositiveButton("返回游戏库",(d,i)->finish())
+                        .setNegativeButton("用旧模式启动",(d,i)->start(client,host))
+                        .setOnCancelListener(d->finish()).show();
+                } });
             } catch(Exception e) {
                 android.util.Log.e("Diffcut","Mount failed",e);
                 runOnUiThread(()->{ if(!isFinishing()&&!isDestroyed()) {
@@ -45,6 +62,7 @@ public final class PlayerActivity extends Activity {
     }
     private void start(GameClient client,String host) {
         layout.removeAllViews();
+        android.webkit.ServiceWorkerController.getInstance().getServiceWorkerWebSettings().setBlockNetworkLoads(true);
         web=new WebView(this); layout.addView(web,new FrameLayout.LayoutParams(-1,-1));
         web.setBackgroundColor(Color.BLACK);
         WebSettings s=web.getSettings();
@@ -53,6 +71,7 @@ public final class PlayerActivity extends Activity {
         s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true); s.setDatabaseEnabled(true);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE); s.setMediaPlaybackRequiresUserGesture(false);
         s.setUseWideViewPort(true); s.setLoadWithOverviewMode(true);
+        if(saves!=null) web.addJavascriptInterface(saves,"DiffcutSaveFiles");
         web.setWebViewClient(client);
         web.setWebChromeClient(new WebChromeClient(){
             @Override public boolean onConsoleMessage(ConsoleMessage msg){
@@ -72,6 +91,15 @@ public final class PlayerActivity extends Activity {
         TextView menu=button("☰",Gravity.TOP|Gravity.RIGHT,0,0);
         menu.setOnClickListener(v->options());
         web.requestFocus(); web.loadUrl("https://"+host+"/index.html");
+        // Report only engine state, not game contents, account info or save data.
+        for(int delay:new int[]{3000,12000,30000})web.postDelayed(()->{
+            if(web==null || isFinishing() || isDestroyed())return;
+            web.evaluateJavascript("(function(){try{var s=window.SceneManager&&SceneManager._scene;"+
+                "var e=document.getElementById('errorPrinter');var b=window.AudioManager&&AudioManager._bgmBuffer;"+
+                "return [(s&&s.constructor.name||'loading').slice(0,48),!!(e&&e.textContent.trim()),"+
+                "window.Graphics&&Graphics.frameCount,b&&b.isReady(),b&&b.isPlaying()];}catch(_){return null;}})()",
+                state->android.util.Log.i("Diffcut","Boot "+host+" "+state));
+        },delay);
     }
     private void options() {
         new AlertDialog.Builder(this).setItems(new String[]{pad.visible?"隐藏虚拟按键":"显示虚拟按键","编辑按键 · 导入 / 导出","继续游戏","返回游戏库（请先在游戏中存档）"},(d,i)->{
@@ -101,9 +129,10 @@ public final class PlayerActivity extends Activity {
     private void releaseKeys() { if(pad!=null)pad.release(); }
     @Override public void onBackPressed() { if(web!=null) options(); else finish(); }
     @Override protected void onPause() { releaseKeys(); if(web!=null) web.onPause(); super.onPause(); }
-    @Override protected void onResume() { super.onResume(); if(web!=null) web.onResume(); }
+    @Override protected void onResume() { super.onResume(); if(saves!=null) saves.refreshOnResume(); if(web!=null) web.onResume(); }
     @Override protected void onDestroy() {
-        if(web!=null) { layout.removeView(web); web.stopLoading(); web.destroy(); web=null; }
+        if(saves!=null) saves.close();
+        if(web!=null) { if(saves!=null) web.removeJavascriptInterface("DiffcutSaveFiles"); layout.removeView(web); web.stopLoading(); web.destroy(); web=null; }
         super.onDestroy();
     }
 }

@@ -9,12 +9,21 @@ import java.util.regex.*;
 /** Private HTTPS origin. Never fall through to a network or external URI handler. */
 final class GameClient extends WebViewClient {
     private final String host;
+    private final String workerSources;
     private final GameTree tree;
     private static final Pattern RANGE=Pattern.compile("bytes=(\\d*)-(\\d*)");
     private final DeltaImages images;
     private final byte[] translation;
+    private final byte[] saveScript;
     GameClient(GameTree tree,String host,android.content.res.AssetManager assets) throws Exception {
+        this(tree,host,assets,false);
+    }
+    GameClient(GameTree tree,String host,android.content.res.AssetManager assets,boolean linkSaves) throws Exception {
         this.tree=tree; this.host=host;
+        saveScript=linkSaves?asset(assets,"linked-saves.js"):null;
+        // MZ loads the same file once as a script and once as a dedicated Worker.
+        // Only this game's exact decoder URL is added, not self, other games or remote origins.
+        workerSources="MZ".equals(tree.engine)?"blob: https://"+host+"/js/libs/vorbisdecoder.js":"blob:";
         images=tree.delta?new DeltaImages(tree):null;
         translation=asset(assets,"translation.js");
         atlas="MV".equals(tree.engine)?asset(assets,"mv-atlas.js"):null;
@@ -28,12 +37,51 @@ final class GameClient extends WebViewClient {
         }
     }
     private byte[] replacement(String path) throws IOException {
+        if(saveScript!=null && path.equalsIgnoreCase("MV".equals(tree.engine)?"js/rpg_managers.js":"js/rmmz_managers.js")) {
+            return append(DeltaImages.read(tree,path,4*1024*1024),saveScript);
+        }
+        if(saveScript!=null && "MV".equals(tree.engine) && path.equalsIgnoreCase("js/plugins/Drill_CoreOfGlobalSave.js")) {
+            byte[] source=DeltaImages.read(tree,path,2*1024*1024);
+            return append(source,"if(window.DiffcutLinkDrill) window.DiffcutLinkDrill();".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        if(images!=null && path.equalsIgnoreCase("index.html") && tree.size(path)<=2*1024*1024) {
+            byte[] html=DeltaImages.read(tree,path,2*1024*1024);
+            // Desktop DCTool export hands off to Node. Our image layer already resolves the index.
+            String page=new String(html,java.nio.charset.StandardCharsets.ISO_8859_1);
+            int start=page.indexOf("<script id=\"diffcut-external-v1\">");
+            int end=page.indexOf("</script>",start);
+            if(start>=0 && end>start && end-start<2048) {
+                String tag=page.substring(start,end);
+                if(tag.contains("process.env.DIFFCUT_RPG_HOME") && tag.contains("'delta-bridge.js')).attach(window)"))
+                    return (page.substring(0,start)+page.substring(end+9)).getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+            }
+            return html;
+        }
         if(atlas!=null && path.equalsIgnoreCase("js/rpg_core.js") && tree.size(path)>=0 && tree.size(path)<=4*1024*1024) {
             byte[] source=DeltaImages.read(tree,path,4*1024*1024);
             byte[] result=Arrays.copyOf(source,source.length+2+atlas.length);
             result[source.length]='\n'; result[source.length+1]=';';
             System.arraycopy(atlas,0,result,source.length+2,atlas.length);
             return result;
+        }
+        // Fallen's optional PIXI title background requests a desktop-only video on mobile.
+        // Skip only that decorative layer when no native MP4 is packaged; do not redirect story movies.
+        if(path.equalsIgnoreCase("js/plugins/Drill_TitleVideo.js") && tree.exists(path)
+            && !tree.exists("movies/TT02.mp4") && tree.exists("movies/TT02.webm")) {
+            byte[] source=DeltaImages.read(tree,path,2*1024*1024);
+            java.nio.charset.Charset bytes=java.nio.charset.StandardCharsets.ISO_8859_1;
+            String js=new String(source,bytes);
+            String site="var temp_path = 'movies/'+ temp_data['src'] + temp_suffix;";
+            if(js.contains("new Drill_TVi_VideoSprite( data )") && js.indexOf(site)>=0 && js.indexOf(site)==js.lastIndexOf(site))
+                return js.replace(site,site+" if (temp_path === 'movies/TT02.mp4') continue;").getBytes(bytes);
+            return source;
+        }
+        // This plugin only positions the desktop NW.js window; it fails before its own guard in WebView.
+        if(path.equalsIgnoreCase("js/plugins/Hshan_WindowCentering.js") && tree.exists(path)) {
+            byte[] source=DeltaImages.read(tree,path,128*1024);
+            String js=new String(source,java.nio.charset.StandardCharsets.UTF_8);
+            if(js.contains("Hshan.WindowCentering.JsonManager") && js.contains("require(\"nw.gui\")") && js.contains("win.moveTo(")) return new byte[0];
+            return source;
         }
         // Text2Frame is an NW.js desktop event authoring tool, not a runtime dependency.
         if(path.equalsIgnoreCase("js/plugins/Text2Frame.js") && tree.exists(path)) {
@@ -45,6 +93,12 @@ final class GameClient extends WebViewClient {
         if(images!=null && (path.equalsIgnoreCase("js/cgt-delta.js") || path.equalsIgnoreCase("js/plugins/cgt-delta.js"))) return new byte[0];
         if(path.equalsIgnoreCase("js/cgt-mtool.js") && tree.exists(path)) return translation;
         return images==null?null:images.resolve(path);
+    }
+    private static byte[] append(byte[] source,byte[] script) {
+        byte[] result=Arrays.copyOf(source,source.length+2+script.length);
+        result[source.length]='\n';result[source.length+1]=';';
+        System.arraycopy(script,0,result,source.length+2,script.length);
+        return result;
     }
     private boolean local(Uri u) { return "https".equals(u.getScheme()) && host.equals(u.getEncodedAuthority()); }
     @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r) { return !local(r.getUrl()); }
@@ -81,7 +135,7 @@ final class GameClient extends WebViewClient {
             long size=data==null?tree.size(path):data.length, start=0, end=size-1;
             Map<String,String> headers=new HashMap<>();
             headers.put("Cache-Control","no-store");
-            headers.put("Content-Security-Policy","worker-src blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'");
+            headers.put("Content-Security-Policy","default-src 'self' data: blob:; script-src 'self' blob: 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; worker-src "+workerSources+"; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'");
             String range=null;
             for(Map.Entry<String,String> e:request.getRequestHeaders().entrySet())
                 if(e.getKey().equalsIgnoreCase("Range")) range=e.getValue();

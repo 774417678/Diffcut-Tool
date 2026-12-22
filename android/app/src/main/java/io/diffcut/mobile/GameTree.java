@@ -51,10 +51,22 @@ final class GameTree {
         if (!delta && exists("js/cgt-delta.js")) throw new IOException("差分索引缺失");
         engine = type;
     }
+    boolean shared() throws IOException {
+        return child(folder,".diffcut-nw")!=null || child(folder,".diffcut-nw.json")!=null || child(folder,".diffcut-loader")!=null;
+    }
     private String detect() throws IOException {
         if (!exists("index.html") || !exists("data/System.json")) return null;
         if (exists("js/rmmz_core.js")) return "MZ";
         return exists("js/rpg_core.js") ? "MV" : null;
+    }
+    LinkedSaves linkedSaves(java.util.function.Consumer<String> notice) {
+        if(!"com.android.externalstorage.documents".equals(tree.getAuthority())) return null;
+        String base=DocumentsContract.getTreeDocumentId(tree);
+        Uri grant=DocumentsContract.buildTreeDocumentUri(tree.getAuthority(),base);
+        for(android.content.UriPermission p:resolver.getPersistedUriPermissions())
+            if(grant.equals(p.getUri()) && p.isWritePermission() && p.isReadPermission())
+                return new LinkedSaves(resolver,tree,root,"MV".equals(engine),notice);
+        return null;
     }
     private Uri document(String id) { return DocumentsContract.buildDocumentUriUsingTree(tree,id); }
     private synchronized Entry child(String parent,String name) throws IOException {

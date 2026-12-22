@@ -1,0 +1,344 @@
+package io.diffcut.mobile;
+
+import android.content.*;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.security.*;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.*;
+import org.json.*;
+
+/** All write destinations are descendants of the newly allocated, unpublished stage. */
+final class CutJob {
+    static final String AUTH="com.android.externalstorage.documents", GAME="primary:DiffcutTool/game";
+    private static final String DIR=Document.MIME_TYPE_DIR;
+    private final ContentResolver cr;
+    private final Uri tree;
+    private final String source,output;
+    private String stage,web="";
+    private byte[] key;
+    private final int level,threads,limit=(int)Math.min(DeltaCodec.MAX,Runtime.getRuntime().maxMemory()/20);
+    private final boolean webp;
+    private final Progress progress;
+    private final Map<String,Long> files=new TreeMap<>();
+    private final Set<String> names=new HashSet<>();
+    private final List<String> directories=new ArrayList<>();
+    private final Map<String,byte[]> bases=new ConcurrentHashMap<>();
+    private final Set<String> targets=ConcurrentHashMap.newKeySet();
+    private final Map<Long,List<Ref>> groups=new HashMap<>();
+    private final Map<String,JSONObject> records=new ConcurrentHashMap<>();
+    private final Map<String,Integer> converted=new ConcurrentHashMap<>();
+    private final ThreadLocal<byte[]> buffers=ThreadLocal.withInitial(()->new byte[131072]);
+    private final AtomicLong written=new AtomicLong();
+    private final AtomicInteger hits=new AtomicInteger(), decodes=new AtomicInteger();
+    private int references,pairs,completed,total;
+    private long before;
+    private final long cacheLimit=Math.min(48L<<20,Runtime.getRuntime().maxMemory()/8);
+    private long cached;
+    private final LinkedHashMap<String,CutImage> cache=new LinkedHashMap<>(32,.75f,true);
+    private final Map<String,Ref> anchors=new HashMap<>();
+    private static final AtomicBoolean active=new AtomicBoolean();
+    interface Progress { void show(String action,int n,int total); }
+    CutJob(ContentResolver cr,Uri tree,String name,int level,boolean webp,int threads,boolean alternate,Progress progress) throws IOException {
+        this.cr=cr;this.tree=tree;this.level=level;this.threads=threads;this.webp=webp;this.progress=progress;
+        String root=DocumentsContract.getTreeDocumentId(tree);
+        require("content".equals(tree.getScheme()) && AUTH.equals(tree.getAuthority()) && (GAME.equals(root)||"primary:DiffcutTool".equals(root)),"请选择内部存储中的 DiffcutTool/game 或 DiffcutTool");
+        valid(name);require(!name.startsWith("."),"请选择游戏库中的原版");
+        source=GAME+"/"+name; output=source+(alternate?"-Delta-Android":"-Delta");
+    }
+    private static void require(boolean ok,String error) throws IOException { if(!ok)throw new IOException(error); }
+    private static void valid(String s) throws IOException {
+        require(s!=null && !s.isEmpty() && !s.endsWith(".") && !s.endsWith(" ") && !s.contains("/") && !s.contains("\\") && !s.contains(":") && !s.contains("\0"),"不支持的文件名");
+    }
+    private static void check() throws InterruptedIOException {
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("裁剪已取消");
+    }
+    private Uri doc(String id) {return DocumentsContract.buildDocumentUriUsingTree(tree,id);}
+    private Cursor children(String id) throws IOException {
+        Cursor cursor=cr.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree,id),new String[]{Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_SIZE},null,null,null);
+        require(cursor!=null,"目录读取失败");return cursor;
+    }
+    private void noCollision() throws IOException {
+        boolean found=false;
+        try(Cursor c=children(GAME)) {
+            while(c.moveToNext()) {
+                require(!output.equalsIgnoreCase(c.getString(0)),"同名副本已存在，不会覆盖。可勾选另存 Android 副本。");
+                if(source.equals(c.getString(0)) && DIR.equals(c.getString(2)))found=true;
+            }
+        }
+        require(found,"找不到原版游戏，请重新扫描");
+    }
+    private void scan(String parent,int depth) throws IOException {
+        check();require(depth<=44,"目录层级过深");
+        String id=parent.isEmpty()?source:source+"/"+parent;
+        List<String> nested=new ArrayList<>();
+        try(Cursor c=children(id)) {
+            while(c.moveToNext()) {
+                check();String name=c.getString(1);valid(name);
+                require((id+"/"+name).equals(c.getString(0)),"不支持的目录映射");
+                String path=parent.isEmpty()?name:parent+"/"+name;
+                require(path.length()<4000 && names.size()<100000 && names.add(path.toLowerCase(Locale.ROOT)),"路径冲突或文件数超限");
+                if(DIR.equals(c.getString(2))) {directories.add(path);nested.add(path);}
+                else {require(!c.isNull(3) && c.getLong(3)>=0,"无法读取文件大小"); files.put(path,c.getLong(3));before+=c.getLong(3);}
+            }
+        }
+        for(String path:nested)scan(path,depth+1);
+    }
+    private boolean engine(String prefix) {
+        return files.containsKey(prefix+"index.html") && files.containsKey(prefix+"data/System.json") && (files.containsKey(prefix+"js/rpg_core.js")||files.containsKey(prefix+"js/rmmz_core.js"));
+    }
+    private static String leaf(String path) {return path.substring(path.lastIndexOf('/')+1);}
+    private String create(String parent,String name,boolean folder) throws IOException {
+        check();String expected=parent+"/"+name;
+        Uri out=DocumentsContract.createDocument(cr,doc(parent),folder?DIR:"application/octet-stream",name);
+        require(out!=null,"无法创建副本："+name);
+        String actual=DocumentsContract.getDocumentId(out);
+        if(!expected.equals(actual)) {
+            if(folder && parent.equals(GAME) && actual.startsWith(GAME+"/.dc-"))DocumentsContract.deleteDocument(cr,out);
+            throw new IOException("系统重命名了文件，已停止："+name);
+        }
+        return actual;
+    }
+    private synchronized void tick(String stage) {
+        progress.show(stage,++completed,total);
+    }
+    private byte[] read(String path) throws IOException {
+        long size=files.get(path);require(size<=DeltaCodec.MAX+1310720,"资源过大");
+        byte[] bytes=new byte[(int)size];
+        try(DataInputStream in=new DataInputStream(cr.openInputStream(doc(source+"/"+path)))) {in.readFully(bytes);require(in.read()==-1,"源文件已改变");}
+        return bytes;
+    }
+    private void write(String path,byte[] replacement) throws Exception {
+        byte[] transfer=buffers.get();
+        check();int slash=path.lastIndexOf('/');
+        String id=create(slash<0?stage:stage+"/"+path.substring(0,slash),leaf(path),false);
+        long expected=replacement==null?files.get(path):replacement.length;
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        try(InputStream in=replacement==null?cr.openInputStream(doc(source+"/"+path)):new ByteArrayInputStream(replacement);
+            OutputStream out=cr.openOutputStream(doc(id),"w")) {
+            long n=0;
+            for(int k;(k=in.read(transfer))!=-1;) {
+                check();n+=k;require(n<=expected,"文件在裁剪时发生变化");digest.update(transfer,0,k);out.write(transfer,0,k);
+            }
+            require(n==expected,"源文件不完整");
+        }
+        byte[] hash=digest.digest();
+        require(!bases.containsKey(path) || Arrays.equals(hash,bases.get(path)),"基准图在裁剪时发生变化");
+        try(InputStream in=cr.openInputStream(doc(id))) {
+            long n=0;
+            for(int k;(k=in.read(transfer))!=-1;) {check();n+=k;require(n<=expected,"副本长度异常");digest.update(transfer,0,k);}
+            require(n==expected && Arrays.equals(hash,digest.digest()),"副本校验失败："+path);
+        }
+        written.addAndGet(expected);
+    }
+    private void json(String name,JSONObject obj) throws Exception {
+        byte[] data=obj.toString().getBytes(StandardCharsets.UTF_8);
+        require(data.length<=8*1024*1024,"索引过大");write(web+"js/"+name,data);
+    }
+    private static final class Ref {
+        final String path;final long hash;final byte[] sha;final int bytes;final int[] sample=new int[24*24];
+        Ref(String path,CutImage image,byte[] sha) {
+            this.sha=sha;bytes=image.pixels.length;
+            this.path=path;int w=image.w,h=image.h;byte[] p=image.pixels;
+            hash=CutEncoder.hash(p,w,h);
+            for(int y=0;y<24;y++)for(int x=0;x<24;x++) {
+                int i=4*((y*h/24)*w+x*w/24);
+                sample[y*24+x]=(p[i]&255)|((p[i+1]&255)<<8)|((p[i+2]&255)<<16)|(p[i+3]<<24);
+            }
+        }
+        int distance(Ref other) {
+            int n=0;for(int i=0;i<sample.length;i++)if(sample[i]!=other.sample[i])n++;return n;
+        }
+    }
+    private static long weight(int pixels,long sourceBytes) {
+        return 1048576L+9L*pixels+2L*sourceBytes;
+    }
+    private synchronized void remember(Ref ref,CutImage image) {
+        if(ref.bytes>cacheLimit || cache.containsKey(ref.path))return;
+        cached+=ref.bytes+image.color.length+256;
+        cache.put(ref.path,image);
+        Iterator<CutImage> it=cache.values().iterator();
+        while(cached>cacheLimit && it.hasNext()) {
+            CutImage old=it.next();cached-=old.pixels.length+old.color.length+256;it.remove();
+        }
+    }
+    private CutImage reuse(Ref ref) throws Exception {
+        // Coalesce simultaneous misses for the same reference, not unrelated decodes.
+        synchronized(ref) {
+            CutImage hit;
+            synchronized(this) {hit=cache.get(ref.path);}
+            if(hit!=null) {hits.incrementAndGet();return hit;}
+            byte[] src=read(ref.path);
+            require(Arrays.equals(ref.sha,MessageDigest.getInstance("SHA-256").digest(src)),"源图已改变");
+            CutImage image=CutImage.parse(src,key,limit);decodes.incrementAndGet();
+            require(image!=null,"无法读取基准图");remember(ref,image);return image;
+        }
+    }
+    // Only the cheap path-ordered selection is serialized. Pending targets never become references.
+    private Ref select(Ref ref,CutImage target) {
+        List<Ref> group=groups.computeIfAbsent(((long)target.w<<32)|target.h,k->new ArrayList<>());
+        Ref best=null;int diff=346;
+        for(Ref candidate:group) {
+            if(Long.bitCount(candidate.hash^ref.hash)>6)continue;
+            int n=ref.distance(candidate);if(n<diff) {diff=n;best=candidate;if(n==0)break;}
+        }
+        if(best!=null && pairs<40000) {pairs++;return best;}
+        if(references<5000) {
+            group.add(ref);references++;anchors.put(ref.path,ref);remember(ref,target);
+        }
+        return null;
+    }
+    private boolean delta(String path,CutImage target,Ref best) throws Exception {
+        int w=target.w,h=target.h;
+        CutImage base=reuse(best);
+        require(base.w==w && base.h==h,"基准图尺寸已改变");
+        byte[] payload=CutEncoder.encode(base.pixels,target.pixels,w,h,level);
+        JSONObject record=new JSONObject().put("name",path.substring(web.length())).put("base",best.path.substring(web.length()))
+            .put("width",w).put("height",h).put("color",Base64.getEncoder().encodeToString(target.color)).put("prefix",CutImage.hex(target.prefix));
+        if(payload.length+Math.max(512,record.toString().getBytes(StandardCharsets.UTF_8).length+1)>=files.get(path))return false;
+        require(Arrays.equals(target.pixels,DeltaCodec.decode(base.pixels,payload,w,h)),"差分像素校验失败");
+        bases.put(best.path,best.sha);write(path,payload);records.put(path,record);targets.add(path);return true;
+    }
+    private void independent(String path,CutImage image) throws Exception {
+        byte[] result=null;
+        if(webp && image!=null && (image.prefix.length>0 || path.toLowerCase(Locale.ROOT).endsWith(".png"))) {
+            result=image.webp(key,files.get(path).intValue());
+            if(result!=null)converted.put(path,result.length);
+        }
+        write(path,result);targets.add(path);
+    }
+    private void analyze(CutPool pool,int index,String path) throws Exception {
+        check();int permits=0;
+        try {
+            int size=files.get(path).intValue();byte[] head=new byte[48],src=null;
+            try(DataInputStream in=new DataInputStream(cr.openInputStream(doc(source+"/"+path)))) {
+                in.readFully(head);
+                int pixels=CutImage.pixelBytes(head,limit);
+                pool.admission.enter(index);
+                if(pixels>0)permits=pool.reserve(weight(pixels,size));
+                pool.admission.leave();
+                if(pixels>0) {
+                    src=Arrays.copyOf(head,size);in.readFully(src,head.length,size-head.length);
+                    require(in.read()==-1,"源文件已改变");
+                }
+            }
+            check();byte[] sha=src==null?null:MessageDigest.getInstance("SHA-256").digest(src);
+            CutImage target=src==null?null:CutImage.parse(src,key,limit);
+            if(src!=null)decodes.incrementAndGet();
+            Ref ref=target==null?null:new Ref(path,target,sha);
+            pool.planning.enter(index);
+            Ref best=ref==null?null:select(ref,target);
+            boolean deferred=anchors.containsKey(path);
+            pool.planning.leave();
+            check();
+            if(!deferred) {
+                if(best==null || !delta(path,target,best))independent(path,target);
+                tick("图片处理与校验");
+            }
+            tick("图片处理与校验");
+        } finally {pool.release(permits);}
+    }
+    private void finishFile(CutPool pool,String path) throws Exception {
+        check();Ref ref=anchors.get(path);
+        if(webp && ref!=null && !bases.containsKey(path)) {
+            int permits=pool.reserve(weight(ref.bytes,files.get(path)));
+            try {independent(path,reuse(ref));} finally {pool.release(permits);}
+        } else write(path,null);
+        tick(webp?"无损 WebP · 复制与复核":"复制与复核");
+    }
+    private long omitDesktopHost() throws IOException {
+        // Restrict recognition to files, not same-named folders. No recursive extension filter.
+        Set<String> flat=new HashSet<>();
+        for(String path:files.keySet())if(!path.contains("/"))flat.add(path.toLowerCase(Locale.ROOT));
+        if(!DesktopRuntime.standard(flat) || !files.containsKey("package.json") || files.get("package.json")>262144)return 0;
+        try {
+            String manifest=new String(read("package.json"),StandardCharsets.UTF_8);
+            if(!(web+"index.html").equals(new JSONObject(manifest).optString("main")))return 0;
+        } catch(JSONException invalid) {return 0;}
+        long skipped=0;
+        Iterator<Map.Entry<String,Long>> it=files.entrySet().iterator();
+        while(it.hasNext()) {
+            Map.Entry<String,Long> file=it.next();
+            if(DesktopRuntime.omit(file.getKey())) {skipped+=file.getValue();it.remove();}
+        }
+        return skipped;
+    }
+    private void initKey() throws IOException {
+        String system=web+"data/System.json";
+        if(files.get(system)>2*1024*1024)return;
+        try {
+            String value=new JSONObject(new String(read(system),StandardCharsets.UTF_8)).optString("encryptionKey");
+            if(value.matches("[a-fA-F0-9]{32}")) {
+                key=new byte[16];for(int i=0;i<16;i++)key[i]=(byte)Integer.parseInt(value.substring(i*2,i*2+2),16);
+            }
+        } catch(JSONException ignored) { }
+    }
+    String run() throws Exception {
+        require(active.compareAndSet(false,true),"已有裁剪任务");
+        try {return process();}
+        finally {
+            if(stage!=null) {
+                Thread.interrupted();
+                try { if(!DocumentsContract.deleteDocument(cr,doc(stage)))android.util.Log.w("DiffcutCut","未清理 "+stage); }
+                catch(Exception e) {android.util.Log.w("DiffcutCut","未清理 "+stage,e);}
+            }
+            active.set(false);
+        }
+    }
+    private String process() throws Exception {
+        progress.show("扫描原版",0,0);noCollision();scan("",0);
+        if(!engine("")) {require(engine("www/"),"未识别到 MV/MZ 原版");web="www/";}
+        for(String marker:new String[]{"game.rvf",".diffcut-nw",".diffcut-nw.json",".diffcut-loader","下载游戏后打不开点我.txt","有损压缩参数.json",web+"js/cgt-index.json",web+"js/cgt-png",web+"js/cgt-delta.js",web+"js/cgt-webp.json",web+"js/cgt-audio.json"})
+            require(!names.contains(marker),"检测到裁剪标记或文件冲突，请使用原版");
+        long desktop=omitDesktopHost();
+        initKey();List<String> images=new ArrayList<>();
+        for(String path:files.keySet()) {
+            String lower=path.toLowerCase(Locale.ROOT);long size=files.get(path);
+            if(path.startsWith(web+"img/") && !lower.contains("/save/") && size>620 && size<=limit+1310720 && (lower.endsWith(".png")||lower.endsWith(".rpgmvp")||lower.endsWith(".png_")))images.add(path);
+        }
+        require(!images.isEmpty(),"没有可裁剪的图片");
+        stage=create(GAME,".dc-"+UUID.randomUUID(),true);
+        total=directories.size()+images.size()+files.size()+1;
+        for(String p:directories) {
+            create(stage+(p.contains("/")?"/"+p.substring(0,p.lastIndexOf('/')):""),leaf(p),true);
+            tick("准备副本目录");
+        }
+        try(CutPool pool=new CutPool(threads,Runtime.getRuntime().maxMemory())) {
+            pool.run(images.size(),i->analyze(pool,i,images.get(i)));
+            groups.clear();
+            // Visit anchors in reverse order to reuse the hot tail of the LRU.
+            List<String> pending=new ArrayList<>(),copies=new ArrayList<>();
+            for(String path:files.keySet())if(!targets.contains(path)) {
+                if(anchors.containsKey(path) && !bases.containsKey(path))pending.add(path);
+                else copies.add(path);
+            }
+            Collections.reverse(pending);pending.addAll(copies);
+            pool.run(pending.size(),i->finishFile(pool,pending.get(i)));
+        }
+        cache.clear();anchors.clear();
+        check();require(completed==total-1,"文件处理计数不完整");
+        progress.show("校验索引与发布",completed,total);
+        JSONArray frames=new JSONArray(),webps=new JSONArray();long webpSaved=0;
+        for(String path:files.keySet()) {
+            if(records.containsKey(path))frames.put(records.get(path));
+            if(converted.containsKey(path)) {webps.put(path.substring(web.length()));webpSaved+=files.get(path)-converted.get(path);}
+        }
+        if(frames.length()>0)json("cgt-index.json",new JSONObject().put("version",2).put("files",frames));
+        if(webps.length()>0)json("cgt-webp.json",new JSONObject().put("version",1).put("lossy",false).put("encoder","libwebp 1.6.0 exact").put("quality",92).put("count",webps.length()).put("saved",webpSaved).put("files",webps));
+        write("下载游戏后打不开点我.txt","此副本供 Diffcut Tool Android 0.4.0 或以上版本在本机运行。请保留原版，严禁直接分发裁剪目录。".getBytes(StandardCharsets.UTF_8));
+        long after=written.get();
+        require(after<before,"计入索引后没有净节省，未生成副本");
+        check();noCollision();check();
+        Uri finished=DocumentsContract.renameDocument(cr,doc(stage),leaf(output));
+        require(finished!=null,"无法发布副本");stage=null;
+        tick("已完成");
+        android.util.Log.i("DiffcutCut","workers="+threads+" images="+images.size()+" decodes="+decodes+" cacheHits="+hits+" files="+files.size());
+        String name=leaf(DocumentsContract.getDocumentId(finished));
+        return String.format(Locale.ROOT,"已生成 %s\n差分 %d 张  ·  无损 WebP %d 张  ·  跳过 Windows 组件 %.2f MiB\n%.2f MiB → %.2f MiB，节省 %.2f MiB",name,frames.length(),webps.length(),desktop/1048576.,before/1048576.,after/1048576.,(before-after)/1048576.);
+    }
+}

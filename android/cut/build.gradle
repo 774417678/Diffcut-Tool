@@ -1,0 +1,22 @@
+plugins { id 'com.android.application' version '8.7.3' }
+android {
+    namespace 'io.diffcut.cut'
+    compileSdk 34
+    ndkVersion '25.1.8937393'
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
+    defaultConfig {
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64' }
+        applicationId 'io.diffcut.cut'
+        minSdk 26
+        targetSdk 34
+        versionCode 3
+        versionName '1.1.1'
+    }
+    sourceSets.main {
+        res.srcDir '../app/src/main/res'
+        java.srcDir '../app/src/main/java'
+        java.include 'io/diffcut/mobile/CutActivity.java', 'io/diffcut/mobile/CutEncoder.java',
+                'io/diffcut/mobile/DesktopRuntime.java', 'io/diffcut/mobile/WebpColor.java',
+                'io/diffcut/mobile/CutJob.java', 'io/diffcut/mobile/CutPool.java', 'io/diffcut/mobile/CutImage.java', 'io/diffcut/mobile/DeltaCodec.java'
+    }
+}

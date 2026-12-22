@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.diffcut.cut" android:versionCode="3" android:versionName="1.1.1">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+    <queries><package android:name="io.diffcut.mobile"/></queries>
+    <application android:label="Diffcut · RPG 裁剪" android:icon="@drawable/icon" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name="io.diffcut.mobile.CutActivity" android:exported="true" android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize">
+            <meta-data android:name="diffcut.api" android:value="1"/>
+        </activity>
+    </application>
+</manifest>
