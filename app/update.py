@@ -1,4 +1,5 @@
 """Portable Windows patch installer. Run only after the launcher verifies the release digest."""
+import base64
 import ctypes
 import hashlib
 import json
@@ -6,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,6 +19,10 @@ ALLOWED = {EXE, 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'unity.py', 'u
     'rpg/' + name for name in ('delta.py', 'nw_runtime.py', 'codec.py', 'pixels.py', 'nwjs.json',
                                'translation.py', 'translation-bridge.js', 'delta-bridge.js')}
 LIMIT = 32 * 1024 * 1024
+FULL_LIMIT = 256 * 1024 * 1024
+ENGINE = 'engine/unityfs-container-portable/'
+FULL_REQUIRED = {EXE, 'update.py', 'unity.py', ENGINE+'pack.py', ENGINE+'python/python.exe',
+                 'rpg/delta.py', 'rpg/cgt-png/png.js'}
 
 
 def sha(data):
@@ -102,8 +108,104 @@ def patch(root, archive, digest, old, new, restart=None):
                     shutil.rmtree(work, ignore_errors=True)
 
 
-def main(pid, archive, digest, old, new):
-    root = Path(__file__).resolve().parent
+def full_inventory(bundle):
+    entries = bundle.infolist()
+    if len(entries)>16000 or sum(e.file_size for e in entries)>1024*1024*1024:
+        raise ValueError('完整更新包过大。')
+    files, seen = {}, set()
+    for item in entries:
+        prefix = 'Diffcut Tool/'
+        if not item.orig_filename.startswith(prefix) or '\x00' in item.orig_filename:
+            raise ValueError('无效的完整包路径。')
+        name = item.orig_filename[len(prefix):].removesuffix('/')
+        if item.is_dir() and name in ('', 'game'):
+            continue
+        parts = name.split('/')
+        if (any(not re.fullmatch(r'[\w.+() -]+', p, re.ASCII) or p.endswith(('.', ' ')) or
+                re.fullmatch(r'(?i:con|prn|aux|nul|com[0-9]|lpt[0-9])',p.split('.')[0].rstrip()) for p in parts)
+            or name.casefold() in seen or stat.S_IFMT(item.external_attr >> 16) not in (0, stat.S_IFREG, stat.S_IFDIR)):
+            raise ValueError('无效或重复的程序文件：'+name)
+        seen.add(name.casefold())
+        if item.is_dir():
+            continue
+        if not (name in ALLOWED or name.startswith((ENGINE+'python/', ENGINE+'crunch/', ENGINE+'licenses/', 'rpg/cgt-png/'))
+                or name in (ENGINE+'LICENSE', ENGINE+'THIRD_PARTY_NOTICES.md')):
+            raise ValueError('完整包包含非程序文件：'+name)
+        files[name] = item
+    if not FULL_REQUIRED <= files.keys():
+        raise ValueError('完整包缺少必要程序文件。')
+    return files
+
+
+def full_update(root, archive, digest, old, new, restart=None):
+    validate_versions(old, new)
+    root = Path(root).resolve(strict=True)
+    if not (root/EXE).is_file():
+        raise ValueError('未找到原启动器。')
+    with open(archive, 'rb') as stream:
+        if os.fstat(stream.fileno()).st_size>FULL_LIMIT or hashlib.file_digest(stream,'sha256').hexdigest()!=digest:
+            raise ValueError('完整包 SHA-256 校验失败。')
+        with zipfile.ZipFile(stream) as bundle:
+            files = full_inventory(bundle)
+            work = Path(tempfile.mkdtemp(prefix='.dt-update-', dir=root))
+            plan, changed, dirs = [], [], []
+            try:
+                for i, name in enumerate(sorted(files,key=lambda n: n==EXE)):
+                    target = root/name
+                    for path in (target, *target.parents):
+                        if path==root:
+                            break
+                        if os.path.lexists(path):
+                            attrs=path.lstat()
+                            if (getattr(attrs,'st_file_attributes',0)&1024 or
+                                not (stat.S_ISREG if path==target else stat.S_ISDIR)(attrs.st_mode)):
+                                raise ValueError('不能替换链接或特殊程序路径：'+name)
+                    info = files[name]
+                    staged = work/f'new{i}'
+                    with bundle.open(info) as src, staged.open('xb') as dst:
+                        shutil.copyfileobj(src,dst)
+                    backup = None
+                    if target.exists():
+                        with target.open('rb') as src, staged.open('rb') as dst:
+                            if target.stat().st_size==info.file_size and hashlib.file_digest(src,'sha256').digest()==hashlib.file_digest(dst,'sha256').digest():
+                                staged.unlink()
+                                continue
+                        backup = work/f'old{i}'
+                        shutil.copy2(target,backup)
+                    plan.append((target,staged,backup))
+                for target, staged, backup in plan:
+                    parents=[]
+                    for p in target.parents:
+                        if p.exists():
+                            break
+                        parents.append(p)
+                    for p in reversed(parents):
+                        p.mkdir()
+                        dirs.append(p)
+                    os.replace(staged,target)
+                    changed.append((target,backup))
+                if restart:
+                    restart(root/EXE)
+            except Exception:
+                while changed:
+                    target, backup = changed[-1]
+                    if backup:
+                        os.replace(backup,target)
+                    else:
+                        target.unlink()
+                    changed.pop()
+                for p in reversed(dirs):
+                    p.rmdir()
+                raise
+            finally:
+                if not changed or sys.exc_info()[0] is None:
+                    shutil.rmtree(work,ignore_errors=True)
+
+
+def main(pid, archive, digest, old, new, mode=None, install=None):
+    if mode not in (None, 'full') or (mode == 'full') != bool(install):
+        raise ValueError('Invalid update mode')
+    root = Path(install).resolve(strict=True) if install else Path(__file__).resolve().parent
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.OpenProcess.restype = ctypes.c_void_p
     handle = kernel.OpenProcess(0x100000, False, int(pid))
@@ -118,11 +220,22 @@ def main(pid, archive, digest, old, new):
     def launch(exe):
         subprocess.Popen([str(exe)], cwd=root)
     try:
-        patch(root, archive, digest, old, new, launch)
+        (full_update if mode == 'full' else patch)(root, archive, digest, old, new, launch)
     finally:
         file = Path(archive)
         if file.parent.resolve() == root and re.fullmatch(r'\.dt-[0-9a-f]{32}\.zip', file.name):
             file.unlink(missing_ok=True)
+
+
+def clean_worker():
+    folder = Path(__file__).resolve().parent
+    if folder != Path(sys.executable).resolve().parent or not re.fullmatch(r'Diffcut-update-[a-f0-9]{32}',folder.name):
+        return
+    quoted = str(folder).replace("'", "''")
+    script = f"Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue; Remove-Item -LiteralPath '{quoted}' -Recurse -Force -ErrorAction SilentlyContinue"
+    encoded = base64.b64encode(script.encode('utf-16le')).decode('ascii')
+    host = Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
+    subprocess.Popen([str(host),'-NoProfile','-NonInteractive','-EncodedCommand',encoded],cwd=folder.parent,creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 if __name__ == '__main__':
@@ -131,3 +244,9 @@ if __name__ == '__main__':
     except Exception as error:
         ctypes.windll.user32.MessageBoxW(None, '更新未完成，请检查程序目录后重新启动。\n' + str(error), 'Diffcut Tool', 16)
         sys.exit(1)
+    finally:
+        if len(sys.argv)==8 and sys.argv[6]=='full':
+            try:
+                clean_worker()
+            except (OSError, KeyError):
+                pass
