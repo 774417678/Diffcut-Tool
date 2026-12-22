@@ -54,6 +54,10 @@ class PickerTests {
     static Pick Current(Form f){return f.Controls.OfType<Pick>().Single(p=>p.Visible);}
     static async Task Run() {
         Check(!File.Exists(Path.Combine(Library.Base,"diffcut-paths.json")),"requires a clean test directory");
+        var defaults = new StoragePaths();
+        Check(defaults.level==9 && defaults.workers==10 && defaults.share && defaults.webp==1 && defaults.webpMethod==6 && defaults.webpQuality==92 && !defaults.audioEnabled && defaults.audioQuality==7 && defaults.unity==1 && defaults.withBundles && defaults.quality==255 && defaults.threads==6,"default compression profile");
+        new StoragePaths {updates=false,withBundles=false}.Save();
+        Check(!StoragePaths.Load().withBundles,"explicitly disabled Bundle remains disabled");
         new StoragePaths {updates=false}.Save();
         using(var f=new Library()) {
             f.Show();await Task.Delay(160);
@@ -65,7 +69,7 @@ class PickerTests {
                 } catch(Exception err){ check.SetException(err);d.Close(); }
             }));
             Button(f,"设置").PerformClick();await check.Task;
-            var saved=StoragePaths.Load();Check(saved.unity==3 && saved.level==9 && saved.theme=="dark" && saved.webp==2 && saved.webpMethod==0 && saved.webpQuality==97 && !saved.audioEnabled && saved.audioQuality==2,"saved values");
+            var saved=StoragePaths.Load();Check(saved.withBundles && saved.unity==3 && saved.level==9 && saved.theme=="dark" && saved.webp==2 && saved.webpMethod==0 && saved.webpQuality==97 && !saved.audioEnabled && saved.audioQuality==2,"saved values");
             foreach(var name in new[]{"Unity","MV"}) {
                 Console.WriteLine("Queue: "+name);
                 var root=Path.Combine(Library.Base,"fixtures",name);
@@ -78,14 +82,51 @@ class PickerTests {
             }
             f.Close();
         }
-        var after=StoragePaths.Load();Check(after.unity==3 && after.level==9,"queue must not change defaults");
-        Console.WriteLine("Validated popup interactions: "+clicks);
+        var after=StoragePaths.Load();Check(after.withBundles && after.unity==3 && after.level==9,"queue must not change defaults");
+        string newLibrary=Path.Combine(Library.Base,"fixtures","自定义库");
+        Directory.CreateDirectory(Path.Combine(newLibrary,"Test Game"));
+        File.WriteAllText(Path.Combine(newLibrary,"Test Game","Game.exe"),"");
+        using(var f=new Library()) {
+            f.Show();await Task.Delay(160);
+            await ChangeLibrary(f,newLibrary,false);
+            Check(StoragePaths.Load().Games==newLibrary && Library.GameFolder==newLibrary,"custom library saved and activated");
+            Check(f.Controls.OfType<ListBox>().Any(b=>b.Items.OfType<Game>().Any(g=>g.Root==Path.Combine(newLibrary,"Test Game"))),"custom library refreshed");
+            await ChangeLibrary(f,newLibrary,true);
+            Check(StoragePaths.Load().game==StoragePaths.DefaultGame && Library.GameFolder==new StoragePaths().Games,"portable default restored");
+            Check(File.Exists(Path.Combine(newLibrary,"Test Game","Game.exe")),"switch must not move games");
+            f.Close();
+        }
+        Console.WriteLine("Validated popup interactions: "+clicks+"; library path switch and reset");
+    }
+    static async Task ChangeLibrary(Library f,string custom,bool reset) {
+        var check=new TaskCompletionSource<bool>();
+        f.BeginInvoke(new Action(delegate {
+            var d=Application.OpenForms.OfType<SettingsDialog>().Single();
+            try {
+                var original=(TextBox)d.Controls["DefaultGameLibrary"];
+                var current=(TextBox)d.Controls["GameLibraryPath"];
+                Check(original.Visible && original.ReadOnly && original.Text==new StoragePaths().Games,"default path display");
+                Check(current.Visible && !current.ReadOnly && current.Text==Library.GameFolder,"active path display");
+                if(reset){Button(d,"恢复默认路径").PerformClick();Check(current.Text==original.Text,"path-only reset");}
+                else current.Text=custom;
+                Button(d,"保存设置").PerformClick();
+                check.SetResult(true);
+            } catch(Exception ex) {check.SetException(ex);d.Close();}
+        }));
+        Button(f,"设置").PerformClick();await check.Task;
     }
     static async Task TestSettings(SettingsDialog d) {
             await Task.Delay(60);
             foreach(var page in new[]{"RPG Maker","Unity","启动器"}) {
                 Console.WriteLine("Clicking: "+page);Button(d,page).PerformClick();
                 var p=d.Controls.OfType<Pick>().Single(x=>x.Visible && x.Name!="WebP");
+                var bundles=(CheckBox)d.Controls["WithBundles"];
+                Check(bundles.Visible==(page=="Unity"),"Bundle checkbox page");
+                if(page=="Unity") {
+                    Check(bundles.Checked,"Bundle enabled by default");
+                    bundles.Checked=false;Button(d,"重置此页").PerformClick();
+                    Check(bundles.Checked,"Bundle reset");bundles.Checked=true;
+                }
                 if(page=="RPG Maker") {
                     var w=(Pick)d.Controls["WebP"];
                     var m=(NumericUpDown)d.Controls["WebPMethod"];var q=(NumericUpDown)d.Controls["WebPQuality"];

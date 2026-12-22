@@ -47,7 +47,8 @@ public partial class Library {
         list.ItemHeight=68;list.DrawItem+=DrawGame;Put(list,37,181,288,476);
         list.SelectedIndexChanged+=(s,e)=>{list.Invalidate();ShowSelection();};
         list.MouseDoubleClick+=(s,e)=>{if(e.Button==MouseButtons.Left && list.IndexFromPoint(e.Location)>=0 && storage.doubleClick && play.Enabled)Play();};
-        renameGame=ButtonAt("修改名称",220,90,100,EditGameName,"active",null,32);
+        renameGame=ButtonAt("修改名称",653,142,100,EditGameName,"active",null,32);
+        renameGame.OnBanner=true;
         tip.SetToolTip(renameGame,"F2 · 只修改显示名，不更改游戏目录");
         list.KeyDown+=(s,e)=>{
             if(e.KeyCode==Keys.Enter && play.Enabled){e.Handled=true;Play();}
@@ -55,8 +56,11 @@ public partial class Library {
         };
         welcome=ButtonAt("选择游戏文件夹",385,218,171,PickFolder,"primary","folder",44);
         play=ButtonAt("启动游戏",381,218,104,Play,"primary","play",44);
-        folder=ButtonAt("游戏目录",491,218,96,()=>OpenFolder(((Game)list.SelectedItem).Root),"normal","folder",44);
-        translation=ButtonAt("加载翻译",593,218,101,ManageTranslation,"normal",null,44);
+        shortcut=ButtonAt("生成快捷方式",491,218,113,CreateLaunchShortcut,"normal",null,44);
+        shortcut.Name="QuickLaunchShortcut";
+        folder=ButtonAt("游戏目录",610,218,96,()=>OpenFolder(((Game)list.SelectedItem).Root),"normal","folder",44);
+        translation=ButtonAt("加载翻译",712,218,88,ManageTranslation,"normal",null,44);
+        tip.SetToolTip(shortcut,"在游戏目录生成随目录移动的启动脚本；双击直接启动游戏");
         editArt=ButtonAt("更换图标",653,103,94,EditIcon,"active",null,32);
         editArt.OnBanner=true;
         tip.SetToolTip(editArt,"选择本地图片，或恢复游戏原有图标");
@@ -67,8 +71,8 @@ public partial class Library {
             int index=list.IndexFromPoint(e.Location);
             if(index>=0){list.SelectedIndex=index;gameMenu.Show(list,e.Location);}
         };
-        export=ButtonAt("导出游戏",700,218,97,ExportGame,"normal",null,44);
-        restore=ButtonAt("恢复运行库",653,142,102,RestoreRuntime,"active",null,32);
+        export=ButtonAt("导出游戏",806,218,88,ExportGame,"normal",null,44);
+        restore=ButtonAt("恢复运行库",789,103,102,RestoreRuntime,"active",null,32);
         ((TileButton)restore).OnBanner=true;
         tip.SetToolTip(export,"导出到新目录，合回运行库或完全还原游戏结构");
         tip.SetToolTip(translation,"为选中的 MV/MZ 游戏导入、替换或停用本地 JSON 译表");
@@ -151,7 +155,7 @@ public partial class Library {
         if(e.Index==jobs.SelectedIndex)Ink.Fill(g,ink.Tint,new Rectangle(0,r.Y+1,r.Width-2,35),9);
         Ink.Write(g,(e.Index+1).ToString("00"),small,new Rectangle(13,r.Y,40,37),ink.Violet);
         Ink.Write(g,game.name,Font,new Rectangle(54,r.Y,r.Width-203,37),ink.Text);
-        Ink.Write(g,game.engine+(Supported(game)?"":" · 原样"),small,new Rectangle(r.Width-134,r.Y,123,37),ink.Muted,true);
+        Ink.Write(g,game.engine+(!Supported(game)?" · 原样":game.engine=="Unity" && storage.withBundles?" + Bundle":""),small,new Rectangle(r.Width-134,r.Y,123,37),ink.Muted,true);
     }
     void Hero(Graphics g) {
         var rect=new Rectangle(356,78,700,208); var state=g.Save();
@@ -178,7 +182,7 @@ public partial class Library {
         } else {
             Avatar(g,game,385,110,62);
             Ink.Write(g,game.engine+"   /   "+game.kind,small,new Rectangle(464,108,186,24),ink.Violet);
-            Ink.Write(g,game.name,heroFont,new Rectangle(462,133,restore.Visible?185:294,42),ink.Text);
+            Ink.Write(g,game.name,heroFont,new Rectangle(462,133,185,42),ink.Text);
             string route=game.Shared?"公共 NW.js":game.Route();
             Ink.Write(g,"启动入口    "+route,Font,new Rectangle(386,181,351,24),ink.Muted);
         }

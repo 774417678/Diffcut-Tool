@@ -7,20 +7,20 @@ using System.Windows.Forms;
 internal sealed class SettingsDialog : Form {
     Ink ink;
     readonly Pick theme=new Pick("跟随系统","白天","黑夜"), level=new Pick(Presets.Rpg), unity=new Pick(Presets.Unity);
-    readonly CheckBox audioEnabled=new CheckBox();
+    readonly CheckBox withBundles=new CheckBox(), audioEnabled=new CheckBox();
     readonly Pick audioQuality=new Pick("Q1 · 最小体积","Q2 · 空间优先","Q3 · 紧凑","Q4 · 节省空间","Q5 · 均衡","Q6 · 高音质","Q7 · 高保真（推荐）","Q8 · 更高保真","Q9 · 最高保真");
     readonly Pick webp=new Pick("关闭 · 仅差分","无损 WebP","有损 WebP");
     readonly NumericUpDown method=new NumericUpDown(), webQuality=new NumericUpDown();
     readonly NumericUpDown workers=new NumericUpDown(), threads=new NumericUpDown(), quality=new NumericUpDown();
     readonly CheckBox updates=new CheckBox(), twice=new CheckBox(), shared=new CheckBox();
-    readonly TextBox path=new TextBox();
+    readonly TextBox path=new TextBox(), defaultPath=new TextBox();
     readonly TileButton[] tabs=new TileButton[4];
     readonly Timer watch=new Timer { Interval=1500 };
     readonly string[] modes={"system","light","dark"};
     readonly string[] names={"启动器","RPG Maker","Unity","RPG 音频"};
     readonly string[] tips={"界面与游戏库","MV / MZ  ·  图片压缩","UnityFS  ·  容器与纹理","MV / MZ  ·  音频压缩"};
     readonly Font heading=Ink.Type(21,true), small=Ink.Type(13);
-    TileButton browse;
+    TileButton browse, resetPath;
     int page;
     internal StoragePaths Result { get; private set; }
     readonly bool locked;
@@ -56,7 +56,7 @@ internal sealed class SettingsDialog : Form {
         catch(Exception ex) {MessageBox.Show(this,ex.Message+"\r\n"+UpdateCheck.ReleasePage,Text);}
     }
     internal SettingsDialog(StoragePaths input,bool lockPath=false) {
-        locked=lockPath;savedPath=input.game;
+        locked=lockPath;savedPath=DisplayPath(input);
         Text="设置  ·  Diffcut Tool"; AutoScaleMode=AutoScaleMode.None; Font=Ink.Type(14);
         FormBorderStyle=FormBorderStyle.FixedDialog;MinimizeBox=MaximizeBox=ShowInTaskbar=false;
         StartPosition=FormStartPosition.CenterParent;ClientSize=new Size(734,482); DoubleBuffered=true;
@@ -68,17 +68,24 @@ internal sealed class SettingsDialog : Form {
         release.Visible=false;
         FormClosed+=(s,e)=>checking.Cancel();
         Place(theme,462,96,216);
-        Check(updates,"启动时在后台检测新版本",158);Check(twice,"双击游戏头像或名称启动游戏",202);
-        path.BorderStyle=BorderStyle.None;path.Tag="input";Place(path,228,304,340);
-        browse=ButtonAt("浏览…","normal",586,294,92,delegate {
+        Check(updates,"启动时在后台检测新版本",158);Check(twice,"双击游戏头像或名称启动游戏",190);twice.Width=326;
+        defaultPath.Name="DefaultGameLibrary";defaultPath.ReadOnly=true;defaultPath.BorderStyle=BorderStyle.None;defaultPath.Tag="input";
+        defaultPath.Text=new StoragePaths().Games;Place(defaultPath,228,263,314);
+        resetPath=ButtonAt("恢复默认路径","normal",552,253,126,()=>path.Text=defaultPath.Text);
+        resetPath.OnPaper=true;
+        path.Name="GameLibraryPath";path.BorderStyle=BorderStyle.None;path.Tag="input";Place(path,228,335,340);
+        browse=ButtonAt("浏览…","normal",586,325,92,delegate {
             using(var picker=new FolderBrowserDialog {Description="选择游戏库目录",ShowNewFolderButton=true}) {
-                if (Path.IsPathRooted(path.Text) && Directory.Exists(path.Text))picker.SelectedPath=path.Text;
+                try {
+                    string current=new StoragePaths {game=path.Text}.Games;
+                    if(Directory.Exists(current))picker.SelectedPath=current;
+                } catch(ArgumentException) {} catch(IOException) {} catch(NotSupportedException) {}
                 if(picker.ShowDialog(this)==DialogResult.OK)path.Text=picker.SelectedPath;
             }
         });
         browse.OnPaper=true;
-        path.ReadOnly=locked;browse.Enabled=!locked;
-        permissions=ButtonAt("目录权限…","normal",552,244,126,delegate {DirectoryLabels.Show(this);});
+        path.ReadOnly=locked;browse.Enabled=resetPath.Enabled=!locked;
+        permissions=ButtonAt("目录权限…","normal",552,190,126,delegate {DirectoryLabels.Show(this);});
         permissions.OnPaper=true;permissions.Enabled=!locked;
         Place(level,462,82,216); Number(workers,128,16);
         Place(webp,462,174,216);Number(method,220,6);Number(webQuality,266,100);
@@ -91,7 +98,8 @@ internal sealed class SettingsDialog : Form {
         Place(audioQuality,422,131,256);
         audioEnabled.CheckedChanged+=(s,e)=>{audioQuality.Enabled=audioEnabled.Checked;Invalidate();};
         audioQuality.Changed=()=>Invalidate();
-        Place(unity,420,96,258);Number(quality,183,255); Number(threads,245,16);
+        Place(unity,420,84,258);Number(quality,161,255);Number(threads,211,16);
+        Check(withBundles,"一并打包 Bundle",287);withBundles.Name="WithBundles";
         unity.Changed=()=>{quality.Enabled=threads.Enabled=unity.SelectedIndex>=2;Invalidate();};
         theme.Changed=()=>Apply(true);
         ButtonAt("重置此页","quiet",20,421,135,()=>LoadPage(new StoragePaths(),page));
@@ -106,12 +114,18 @@ internal sealed class SettingsDialog : Form {
         if(!force && ink!=null && ink.Night==dark)return;
         ink=new Ink(dark);ink.Apply(this);
     }
+    static string DisplayPath(StoragePaths input) {
+        try {return input.Games;}
+        catch(ArgumentException) {return input.game;}
+        catch(IOException) {return input.game;}
+        catch(NotSupportedException) {return input.game;}
+    }
     void LoadPage(StoragePaths input,int n) {
-        if(n==0){theme.SelectedIndex=Array.IndexOf(modes,input.theme);updates.Checked=input.updates;twice.Checked=input.doubleClick;path.Text=locked?savedPath:input.game;}
+        if(n==0){theme.SelectedIndex=Array.IndexOf(modes,input.theme);updates.Checked=input.updates;twice.Checked=input.doubleClick;path.Text=locked?savedPath:DisplayPath(input);}
         if(n==1){level.SelectedIndex=Array.IndexOf(Presets.Levels,input.level);workers.Value=input.workers;shared.Checked=input.share;
             webp.SelectedIndex=input.webp;method.Value=input.webpMethod;webQuality.Value=input.webpQuality;}
         if(n==3){audioEnabled.Checked=input.audioEnabled;audioQuality.SelectedIndex=input.audioQuality-1;audioQuality.Enabled=audioEnabled.Checked;}
-        if(n==2){unity.SelectedIndex=input.unity;quality.Value=input.quality;threads.Value=input.threads;}
+        if(n==2){withBundles.Checked=input.withBundles;unity.SelectedIndex=input.unity;quality.Value=input.quality;threads.Value=input.threads;}
     }
     void SaveSettings() {
         try {
@@ -119,16 +133,16 @@ internal sealed class SettingsDialog : Form {
                 share=shared.Checked,level=Presets.Levels[level.SelectedIndex],workers=(int)workers.Value,
                 webp=webp.SelectedIndex,webpMethod=(int)method.Value,webpQuality=(int)webQuality.Value,
                 audioEnabled=audioEnabled.Checked,audioQuality=audioQuality.SelectedIndex+1,
-                unity=unity.SelectedIndex,quality=(int)quality.Value,threads=(int)threads.Value};
+                unity=unity.SelectedIndex,withBundles=withBundles.Checked,quality=(int)quality.Value,threads=(int)threads.Value};
             next.Save();Result=next;DialogResult=DialogResult.OK;
         } catch(Exception ex){SelectPage(0);MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);}
     }
     void SelectPage(int n) {
         page=n;
         for(int i=0;i<tabs.Length;i++){tabs[i].StyleKey=n==i?"active":"quiet";tabs[i].Invalidate();}
-        permissions.Visible=theme.Visible=updates.Visible=twice.Visible=path.Visible=browse.Visible=n==0;
+        permissions.Visible=theme.Visible=updates.Visible=twice.Visible=path.Visible=browse.Visible=defaultPath.Visible=resetPath.Visible=n==0;
         level.Visible=workers.Visible=shared.Visible=webp.Visible=method.Visible=webQuality.Visible=n==1;
-        unity.Visible=quality.Visible=threads.Visible=n==2;
+        withBundles.Visible=unity.Visible=quality.Visible=threads.Visible=n==2;
         audioEnabled.Visible=audioQuality.Visible=n==3;
         Invalidate();
     }
@@ -160,9 +174,11 @@ internal sealed class SettingsDialog : Form {
         Action<string,int> note=(s,y)=>Ink.Write(g,s,small,new Rectangle(218,y,465,24),ink.Muted);
         if(page==0) {
             label("外观主题",96);
-            Ink.Write(g,"游戏库位置",Font,new Rectangle(218,241,210,42),ink.Text);
-            Ink.Fill(g,ink.Field,new Rectangle(216,295,362,37),9);
-            note(locked?"处理或启动期间暂不能切换目录。压缩参数从下一批起生效。":"相对路径以启动器目录为准。切换位置不会移动已有游戏。",345);
+            note("默认游戏库（启动器旁的 game 文件夹）",229);
+            Ink.Fill(g,ink.Field,new Rectangle(216,254,328,37),9);
+            note("当前游戏库路径（可输入或浏览）",301);
+            Ink.Fill(g,ink.Field,new Rectangle(216,326,362,37),9);
+            note(locked?"处理或启动期间暂不能切换目录。":"相对路径以启动器目录为准；保存后切换，不移动已有游戏。",370);
         } else if(page==1) {
             label("无损差分等级 · zlib",82);label("图片处理线程数  ·  1–16",128);
             label("独立图片 · WebP",174);label("WebP 压缩级别  ·  0–6",220);
@@ -183,12 +199,13 @@ internal sealed class SettingsDialog : Form {
             note("需 FFmpeg（libvorbis），未找到时保留原音频。",336);
             note("从 tools/ffmpeg 或系统 PATH 读取，不随包分发。",359);
         } else {
-            label("默认压缩方案",96);
-            note("LZ4HC 读取快；LZMA 更侧重压缩率。",138);
-            label("Crunch 质量  ·  1–255",183);label("Crunch 线程数  ·  1–16",245);
-            foreach(int y in new[]{183,245})Ink.Fill(g,ink.Field,new Rectangle(551,y,127,37),9);
-            note("仅选择 Crunch 时使用这两项参数，质量越高保留的细节越多。",302);
-            note("Crunch 会有损重编码纹理，正式处理前会再次确认。",330);
+            label("默认压缩方案",84);
+            note("LZ4HC 读取快；LZMA 更侧重压缩率。",126);
+            label("Crunch 质量  ·  1–255",161);label("Crunch 线程数  ·  1–16",211);
+            foreach(int y in new[]{161,211})Ink.Fill(g,ink.Field,new Rectangle(551,y,127,37),9);
+            note("Crunch 仅用于松散资源，会有损重编码纹理。",253);
+            note("同时无损重压缩已有 UnityFS 主容器和外部 Bundle。",326);
+            note("跟随 LZ4HC / LZMA，不做 Crunch；无法校验的 Bundle 原样保留。",351);
         }
     }
 }

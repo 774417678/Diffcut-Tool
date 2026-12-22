@@ -4,6 +4,7 @@ using System.Web.Script.Serialization;
 
 // Keep the paths file beside the launcher. Relative settings follow the portable folder.
 public sealed class StoragePaths {
+    internal const string DefaultGame = "game";
     public string game { get; set; }
     // Stored with the portable path so a single atomic save commits the whole dialog.
     public string theme { get; set; }
@@ -18,13 +19,14 @@ public sealed class StoragePaths {
     public bool audioEnabled { get; set; }
     public int audioQuality { get; set; }
     public int unity { get; set; }
+    public bool withBundles { get; set; }
     public int quality { get; set; }
     public int threads { get; set; }
     public StoragePaths() {
-        game = "game"; theme = "system";
+        game = DefaultGame; theme = "system";
         updates = doubleClick = share = true;
         level = 9; workers = 10; webp = 1; webpMethod = 6; webpQuality = 92;
-        unity = 1; quality = 255; threads = 6; audioEnabled = false; audioQuality = 7;
+        unity = 1; withBundles = true; quality = 255; threads = 6; audioEnabled = false; audioQuality = 7;
     }
     internal void Normalize() {
         if (theme != "light" && theme != "dark") theme = "system";
@@ -84,7 +86,7 @@ public sealed class StoragePaths {
         try {
             Normalize();
             File.WriteAllText(temp, Json.Serialize(new { game=Portable(Games), theme, updates, doubleClick,
-                level, workers, share, webp, webpMethod, webpQuality, audioEnabled, audioQuality, unity, quality, threads }));
+                level, workers, share, webp, webpMethod, webpQuality, audioEnabled, audioQuality, unity, withBundles, quality, threads }));
             if (File.Exists(Settings)) File.Replace(temp, Settings, null);
             else File.Move(temp, Settings);
         } finally { if (File.Exists(temp)) File.Delete(temp); }

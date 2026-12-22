@@ -53,6 +53,8 @@ class PresetTests(unittest.TestCase):
 
     def test_unity_routes(self):
         self.assertEqual(self.unity_argv(), [])
+        self.assertEqual(self.unity_argv(with_bundles=False), [])
+        self.assertEqual(self.unity_argv(with_bundles=True, preview=True), ['--with-bundles', '--dry-run'])
         self.assertEqual(self.unity_argv(lzma=True, quality=99), ['--lzma'])
         self.assertEqual(self.unity_argv(crunch=True), ['--crunch', '--quality', '255', '--threads', '6'])
         self.assertEqual(self.unity_argv(lzma=True, crunch=True, quality=192, threads=4, preview=True),

@@ -12,7 +12,7 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("2.4.3.0")]
+[assembly: AssemblyVersion("2.5.4.0")]
 public class Game {
  public string exe,name,engine,kind;
  public string QueueLabel {get{return name+"   /   "+engine;}}
@@ -278,8 +278,8 @@ public partial class Library : Form {
         if(stop.Enabled)stop.Text="中断处理";
         renameGame.Visible=editArt.Visible=g!=null;
         translation.Visible=g!=null && (g.engine=="MV" || g.engine=="MZ") && g.kind!="RVF";
-        export.Visible=g!=null;
-        export.Enabled=translation.Enabled=restore.Enabled = !busy && launching == 0;
+        export.Visible=shortcut.Visible=g!=null;
+        export.Enabled=shortcut.Enabled=translation.Enabled=restore.Enabled = !busy && launching == 0;
         play.Enabled = !restoring && launching == 0 && g != null;
         folder.Enabled = g != null;
         play.Visible = folder.Visible = g != null;
@@ -362,6 +362,7 @@ public partial class Library : Form {
         }
         if (before.level!=storage.level) rpg.SelectedIndex=Array.IndexOf(Presets.Levels,storage.level);
         if (before.unity!=storage.unity) codec.SelectedIndex=storage.unity;
+        if (before.withBundles!=storage.withBundles) { jobs.Invalidate(); ShowSelection(); }
         if (before.share!=storage.share) share.Checked=storage.share;
         ApplyTheme(true);
         if (!Paths.Equals(before.Games,GameFolder)) {
@@ -463,7 +464,11 @@ public partial class Library : Form {
         } catch (Exception ex) { if (!IsDisposed) Error(ex.Message); }
         finally { launching--; if (!IsDisposed) ShowSelection(); }
     }
-    static bool Supported(Game g) { return g.kind == "原版" && (g.engine == "MV" || g.engine == "MZ" || g.engine == "Unity"); }
+    static bool Supported(Game g) { return Supported(g,storage.withBundles); }
+    static bool Supported(Game g,bool bundles) {
+        if (g.engine=="Unity") return g.kind=="原版" || (bundles && g.kind=="UnityFS");
+        return g.kind=="原版" && (g.engine=="MV" || g.engine=="MZ");
+    }
     static string FreeDestination(string name) {
         var path = Path.Combine(GameFolder, name);
         for (int n = 2; Directory.Exists(path) || File.Exists(path); n++) path = Path.Combine(GameFolder, name + " (" + n + ")");
@@ -500,7 +505,7 @@ public partial class Library : Form {
             token.ThrowIfCancellationRequested();
             if (raw) await Task.Run(() => CopyTree(g.Root,output,token,new byte[1024*1024]),token);
             else {
-                object input = unity ? (object)new { root=g.Root, exe=Path.GetFileName(g.exe), dest=output, lzma=option%2==1, crunch=option>1, preview=dry, quality=batch.Quality, threads=batch.Threads }
+                object input = unity ? (object)new { root=g.Root, exe=Path.GetFileName(g.exe), dest=output, lzma=option%2==1, crunch=option>1 && g.kind=="原版", with_bundles=batch.WithBundles, preview=dry, quality=batch.Quality, threads=batch.Threads }
                     : new { root=g.Root, engine=g.engine, dest=output, shared=batch.Shared, exe=Path.GetFileName(g.exe), level=batch.Level, workers=batch.Workers,
                             webp=batch.WebP, webp_method=batch.WebPMethod, webp_quality=batch.WebPQuality, audio=batch.Audio };
                 await RunPython(unity ? "unity.py" : "rpg/delta.py", input,token,stage);
@@ -526,6 +531,9 @@ public partial class Library : Form {
         }
     }
     async Task RunPython(string script, object input, System.Threading.CancellationToken token=default(System.Threading.CancellationToken),string stage=null) {
+        await RunWorker(script,input,Append,token,stage);
+    }
+    static async Task RunWorker(string script, object input, Action<string> log, System.Threading.CancellationToken token=default(System.Threading.CancellationToken),string stage=null) {
         var start=new ProcessStartInfo(Python, "-B -X utf8 -u " + script) { WorkingDirectory=Base, UseShellExecute=false, CreateNoWindow=true,
             RedirectStandardOutput=true, RedirectStandardError=true, RedirectStandardInput=true, StandardOutputEncoding=Encoding.UTF8, StandardErrorEncoding=Encoding.UTF8 };
         start.EnvironmentVariables.Remove("PYTHONHOME"); start.EnvironmentVariables.Remove("PYTHONPATH");
@@ -538,12 +546,12 @@ public partial class Library : Form {
             var error = p.StandardError.ReadToEndAsync();
             using (var writer = new StreamWriter(p.StandardInput.BaseStream, new UTF8Encoding(false))) await writer.WriteLineAsync(Json.Serialize(input));
             string line;
-            while ((line = await p.StandardOutput.ReadLineAsync()) != null) Append(line);
+            while ((line = await p.StandardOutput.ReadLineAsync()) != null) if(log!=null)log(line);
             var message = await error;
             await Task.Run(() => p.WaitForExit());
             token.ThrowIfCancellationRequested();
-            if (message.Length > 0) Append(message.TrimEnd());
-            if (p.ExitCode != 0) throw new IOException((script=="rpg/translation.py" || script=="rpg/delta.py") && message.Length>0?message.Trim():"处理失败。返回码 " + p.ExitCode);
+            if (message.Length > 0 && log!=null) log(message.TrimEnd());
+            if (p.ExitCode != 0) throw new IOException(message.Length>0?message.Trim():"处理失败。返回码 " + p.ExitCode);
         }
     }
     public async Task ProcessQueue(bool raw, bool all, bool dry = false) {
@@ -563,9 +571,12 @@ public partial class Library : Form {
                     if (ContainsPath(game.Root, GameFolder) || ContainsPath(game.Root, RuntimeFolder) || ContainsPath(RuntimeFolder, game.Root))
                         throw new IOException("输入游戏不能包含库目录，也不能位于运行库内。请检查存储位置。");
                     var now = Game.Read(game.exe);
-                    if (dry && !(Supported(now) && now.engine == "Unity")) continue;
-                    if (raw && ContainsPath(GameFolder, now.Root)) { Append("游戏已在内部目录。"); }
-                    else await ProcessGame(now, raw || !Supported(now), dry, batch);
+                    var supported=Supported(now,batch.WithBundles);
+                    if (dry && !(supported && now.engine == "Unity")) continue;
+                    if (!raw && supported && now.kind=="UnityFS" && batch.Codec>1)
+                        Append("已有 UnityFS 主容器：保留原纹理编码，不再应用 Crunch。");
+                    if ((raw || !supported) && ContainsPath(GameFolder, now.Root)) { Append("游戏已在内部目录。"); }
+                    else await ProcessGame(now, raw || !supported, dry, batch);
                     if (!dry) { queue.Remove(game); jobs.Items.Remove(game); RefreshLibrary(); }
                 } catch (Exception ex) {
                     if(batch.Token.IsCancellationRequested)break;
@@ -584,7 +595,7 @@ public partial class Library : Form {
     internal const string DistributionWarning="严禁将裁剪后的RPG Maker游戏直接分发，必须使用导出游戏。\r\n请勿将有损压缩后的游戏进行分发。";
     async void StartQueue(bool raw, bool all, bool dry) {
         var targets=all ? queue : new List<Game> { jobs.SelectedItem as Game };
-        if (!raw && !dry && codec.SelectedIndex > 1 && targets.Any(g=>g!=null && Supported(g) && g.engine=="Unity")
+        if (!raw && !dry && codec.SelectedIndex > 1 && targets.Any(g=>g!=null && g.kind=="原版" && g.engine=="Unity")
             && MessageBox.Show(this, "Crunch 会有损重编码 Unity 纹理。继续？", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return;
         if (!raw && !dry && targets.Any(g=>g!=null && Supported(g) && g.engine!="Unity")) {
             var warning=(storage.webp==2 ? "图片：有损 WebP（质量 "+storage.webpQuality+"）。\r\n" : "")
@@ -595,11 +606,18 @@ public partial class Library : Form {
         }
         await ProcessQueue(raw, all, dry);
     }
-    [STAThread] static void Main() {
+    [STAThread] static int Main(string[] args) {
         AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling",false);
         AppContext.SetSwitch("Switch.System.IO.BlockLongPaths",false);
+        if(args.Length!=0) {
+            try { return LaunchFromCommandLine(args); }
+            catch(Exception ex) {
+                MessageBox.Show(ex.Message,"Diffcut Tool · 快捷启动",MessageBoxButtons.OK,MessageBoxIcon.Error);
+                return 1;
+            }
+        }
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-        try { Application.Run(new Library()); }
-        catch (Exception ex) { MessageBox.Show(ex.Message, "Diffcut Tool", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        try { Application.Run(new Library()); return 0; }
+        catch (Exception ex) { MessageBox.Show(ex.Message, "Diffcut Tool", MessageBoxButtons.OK, MessageBoxIcon.Error); return 1; }
     }
 }

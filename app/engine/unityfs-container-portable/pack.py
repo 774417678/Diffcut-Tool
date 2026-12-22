@@ -6,6 +6,8 @@
 只读源目录，输出到同级新目录，绝不原地修改。
 """
 import argparse
+import io
+import zlib
 import binascii
 import hashlib
 import json
@@ -890,9 +892,341 @@ def expand_argv(argv):
     return argv
 
 
+def require(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def catalog_index(data):
+    """Read only local binary v2 request options, following typed references."""
+    magic, version, keys = struct.unpack_from('<III', data)
+    require(magic == 0x0de38942 and version == 2 and len(data) <= 128 << 20, '不支持的目录头')
+    null = 0xffffffff
+    view = memoryview(data)
+    budget = 2 * len(data)
+
+    def field(off, stride):
+        nonlocal budget
+        require(36 <= off <= len(data), '无效的目录偏移')
+        size, = struct.unpack_from('<I', data, off - 4)
+        require(not size % stride and off + size <= len(data), '目录字段越界')
+        budget -= size + 4
+        require(budget >= 0, '目录引用过多')
+        return view[off:off + size]
+
+    def text(encoded, sep=None):
+        off = encoded & 0x3fffffff
+        if sep and encoded & 0x40000000:
+            parts = []
+            while off != null:
+                require(len(parts) < 128, '目录字符串链过长')
+                item, off = struct.unpack_from('<II', data, off)
+                parts.append(text(item))
+            return sep.join(reversed(parts))
+        raw = field(off, 1)
+        require(len(raw) <= 32768, '目录字符串过长')
+        return bytes(raw).decode('utf-16le' if encoded & 0x80000000 else 'ascii')
+
+    arrays, seen, records, options = set(), set(), {}, set()
+    # Repeated asset keys can reference the same location or dependency list.
+    pending = [a for _, a in struct.iter_unpack('<II', field(keys, 8))]
+    while pending:
+        array = pending.pop()
+        if array == null or array in arrays:
+            continue
+        arrays.add(array)
+        for loc, in struct.iter_unpack('<I', field(array, 4)):
+            if loc in seen:
+                continue
+            seen.add(loc)
+            _, path, provider, deps, _, obj, _ = struct.unpack_from('<7I', data, loc)
+            pending.append(deps)
+            if obj == null:
+                continue
+            typ, opt = struct.unpack_from('<II', data, obj)
+            asm, cls = struct.unpack_from('<II', data, typ)
+            if text(cls, '.') != 'UnityEngine.ResourceManagement.ResourceProviders.AssetBundleRequestOptions':
+                continue
+            require(text(asm, '.').split(',')[0] == 'Unity.ResourceManager', '未知的请求类型')
+            require(opt >= 32 and opt not in options, '共用的请求记录')
+            options.add(opt)
+            _, _, crc, size, common = struct.unpack_from('<5I', data, opt)
+            flags, = struct.unpack_from('<I', data, common + 4)
+            key = text(path, '/').replace('\\', '/')
+            require(key not in records, '重复的 Bundle ID')
+            records[key] = (opt + 12, crc, size, text(provider, '.'), bool(flags & 8))
+    require(records, '没有 Bundle 记录')
+    return records
+
+
+# Block-preserving UnityFS reader adapted from unityfs-container/bundle_crc.py (MIT).
+def decode_block(buf, size, mode):
+    require(0 < size <= 256 << 20 and 0 < len(buf) <= 256 << 20, '分块大小越界')
+    if mode == 0:
+        raw = buf
+    elif mode in (2, 3):
+        raw = _lz4().decompress(buf, uncompressed_size=size)
+    elif mode == 1:
+        props, dictionary = struct.unpack_from('<BI', buf)
+        require(props < 225 and 4096 <= dictionary <= 128 << 20, '无效 LZMA 参数')
+        dec = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=[dict(
+            id=lzma.FILTER_LZMA1, dict_size=dictionary, lc=props%9, lp=props//9%5, pb=props//45)])
+        raw = dec.decompress(buf[5:], max_length=size+1)
+        require(not dec.unused_data, 'LZMA 块尾异常')
+    else:
+        raise ValueError('不支持的压缩格式')
+    require(len(raw) == size, '解压长度不符')
+    return raw
+
+
+def bundle_header(f):
+    def string(stream):
+        raw = bytearray()
+        for _ in range(4096):
+            b = stream.read(1)
+            if b == b'\0':
+                return bytes(raw)
+            if not b:
+                break
+            raw.extend(b)
+        raise ValueError('无效字符串')
+
+    total = f.seek(0, 2)
+    f.seek(0)
+    require(f.read(8) == b'UnityFS\0', '非 UnityFS')
+    fmt, = struct.unpack('>I', f.read(4))
+    require(fmt in (6, 7, 8), '不支持的 UnityFS 版本')
+    string(f)
+    revision = string(f)
+    match = re.match(rb'^(\d+)\.(\d+)\.(\d+)', revision)
+    v = tuple(map(int, match.groups())) if match else (0, 0, 0)
+    pos = f.tell()
+    f.seek(0)
+    prefix = f.read(pos)
+    length, packed, size, flags = struct.unpack('>QIII', f.read(20))
+    require(total == length and 0 < packed <= min(total, 64 << 20), '文件长度异常')
+    require(flags & 0x40 and not flags & ~0x2ff, '不支持的布局或加密包')
+    if flags & 0x200:
+        minimum = {2020: (2020, 3, 34), 2021: (2021, 3, 2), 2022: (2022, 1, 1)}
+        require(v >= minimum.get(v[0], (2023, 0, 0)) or (fmt == 8 and revision == b'0.0.0'), '不支持的旧版标记')
+    base = f.tell()
+    if fmt >= 7 or (v[0] == 2019 and v >= (2019, 4, 15)):
+        base = (base + 15) & ~15
+    tail = bool(flags & 0x80)
+    f.seek(total-packed if tail else base)
+    info = io.BytesIO(decode_block(f.read(packed), size, flags & 63))
+    start = base if tail else base + packed
+    if flags & 0x200:
+        start = (start+15) & ~15
+    info.seek(16)
+    count, = struct.unpack('>I', info.read(4))
+    require(0 < count <= min(1000000, (size-24)//10), '分块数量异常')
+    blocks = list(struct.iter_unpack('>IIH', info.read(count*10)))
+    require(all(0 < c <= 256 << 20 and not k & ~0x7f for _,c,k in blocks), '无效块')
+    require(start+sum(c for _,c,_ in blocks) == total-(packed if tail else 0), '块边界异常')
+    directory = info.getvalue()[info.tell():]
+    n, = struct.unpack('>I', info.read(4))
+    require(0 < n <= 100000, '节点数量异常')
+    nodes = []
+    for _ in range(n):
+        offset, length, kind = struct.unpack('>QQI', info.read(20))
+        nodes.append((offset, length, kind, string(info)))
+    end = 0
+    for offset, length, _, _ in sorted(nodes):
+        require(offset >= end, '节点重叠')
+        end = offset + length
+    require(not info.read(1) and end <= sum(u for u,_,_ in blocks), '目录越界')
+    require(len({x[3] for x in nodes}) == n, '重复节点')
+    f.seek(start)
+    return prefix, blocks, directory, flags & 0x200, base
+
+
+def scan_bundle(path, output=None, codec='lz4hc'):
+    # CRC includes padding and all streams; verify both the content and node table.
+    crc, digest, entries = 0, hashlib.sha256(), []
+    lz4 = _lz4()
+    with path.open('rb') as f, tempfile.SpooledTemporaryFile(max_size=8<<20, dir=output.parent if output else None) as tmp:
+        prefix, blocks, directory, padding, base = bundle_header(f)
+        for u,c,k in blocks:
+            buf = f.read(c)
+            require(len(buf)==c, '读取不完整')
+            raw = decode_block(buf, u, k & 63)
+            crc = zlib.crc32(raw, crc)
+            digest.update(raw)
+            if not output:
+                continue
+            for i in range(0, u, 131072):
+                part = raw[i:i+131072]
+                if codec == 'lz4hc':
+                    blob = lz4.compress(part, mode='high_compression', compression=10, store_size=False)
+                    mode = 3
+                elif codec == 'lzma':
+                    alone = lzma.compress(part, format=lzma.FORMAT_ALONE, preset=6)
+                    blob, mode = alone[:5] + alone[13:], 1
+                else:
+                    raise ValueError('未知压缩模式')
+                if len(blob) >= len(part):
+                    blob, mode = part, 0
+                entries.append(struct.pack('>IIH', len(part), len(blob), mode | (k & 64)))
+                tmp.write(blob)
+        if output:
+            table = bytes(16)+struct.pack('>I',len(entries))+b''.join(entries)+directory
+            packed = lz4.compress(table,store_size=False)
+            start = base + len(packed)
+            if padding:
+                start = (start + 15) & ~15
+            with output.open('xb') as out:
+                out.write(prefix+struct.pack('>QIII',start+tmp.tell(),len(packed),len(table),0x42 | padding))
+                out.write(bytes(base-out.tell()))
+                out.write(packed)
+                out.write(bytes(start-out.tell()))
+                tmp.seek(0)
+                shutil.copyfileobj(tmp,out)
+    return crc, digest.digest(), prefix, directory
+
+
+def validate_tree(root):
+    import stat
+    for folder, dirs, files in os.walk(root, onerror=lambda err: (_ for _ in ()).throw(err)):
+        for name in dirs + files:
+            path = Path(folder) / name
+            attrs = path.lstat()
+            require(not stat.S_ISLNK(attrs.st_mode) and not getattr(attrs, 'st_file_attributes', 0) & 0x400,
+                    '游戏目录含链接，停止打包：' + str(path))
+
+
+def bundle_files(data):
+    return sorted(p for p in data.rglob('*') if p.suffix.lower() == '.bundle' and p.is_file())
+
+
+def report_bundles(data):
+    files = bundle_files(data)
+    hr('外部 Bundle：%d 个，原大小 %s；预估按原大小计，正式处理时核验。' %
+       (len(files), human(sum(p.stat().st_size for p in files))))
+
+
+def process_bundles(data, codec):
+    """Only called on a private staged copy. Never replace input paths."""
+    catalogues, tasks, skipped = {}, [], {}
+    prefix = '{UnityEngine.AddressableAssets.Addressables.RuntimePath}/'
+    provider = 'UnityEngine.ResourceManagement.ResourceProviders.AssetBundleProvider'
+    errors = (ValueError, struct.error, lzma.LZMAError, _lz4().LZ4BlockError)
+
+    def skip(path, reason):
+        name = path.relative_to(data).as_posix()
+        skipped[name] = reason
+        hr('  保留原包 %s：%s' % (name, reason))
+
+    for path in bundle_files(data):
+        record = owner = None
+        for folder in path.parents:
+            cat = folder / 'catalog.bin'
+            if cat.is_file() or (folder / 'catalog.json').is_file() or folder == data / 'StreamingAssets' / 'aa':
+                owner = folder
+                break
+            if folder == data:
+                break
+        if owner:
+            if owner not in catalogues:
+                raw, records = bytearray(), {}
+                if cat.is_file() and cat.stat().st_size <= 128 << 20 and not (owner / 'catalog.json').exists():
+                    raw = bytearray(cat.read_bytes())
+                    try:
+                        records = catalog_index(raw)
+                    except (ValueError, struct.error) as exc:
+                        hr('无法识别 %s：%s' % (cat, exc))
+                catalogues[owner] = raw, records
+            key = prefix + path.relative_to(owner).as_posix()
+            record = catalogues[owner][1].get(key)
+            if not record or not record[1] or record[3] != provider or record[4]:
+                skip(path, '无可验证的本地 CRC 记录')
+                continue
+        tasks.append((path, owner, record))
+
+    def build(task):
+        path, owner, record = task
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix='.bundle-') as tmp:
+            dest = Path(tmp) / 'new'
+            try:
+                decoded = scan_bundle(path, dest, codec)
+                if record and decoded[0] != record[1]:
+                    return '原包 CRC 与目录不符'
+                if dest.stat().st_size >= path.stat().st_size:
+                    return '重压缩后未缩小'
+                require(scan_bundle(dest) == decoded, '回读数据不一致')
+            except errors as exc:
+                return str(exc) or '无法验证'
+            dest.replace(path)
+        return None
+
+    processed = 0
+    changed = set()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for (path, owner, record), reason in zip(tasks, pool.map(build, tasks)):
+            if reason is not None:
+                skip(path, reason)
+                continue
+            processed += 1
+            if owner and not (owner / 'catalog.hash').exists():
+                raw, records = catalogues[owner]
+                key = prefix + path.relative_to(owner).as_posix()
+                size = path.stat().st_size
+                struct.pack_into('<I', raw, record[0], size)
+                records[key] = (*record[:2], size, *record[3:])
+                changed.add(owner)
+            hr('  Bundle 已压缩 %s：%s' % (codec, path.name))
+    for owner in changed:
+        raw, records = catalogues[owner]
+        cat = owner / 'catalog.bin'
+        cat.write_bytes(raw)
+        require(catalog_index(cat.read_bytes()) == records, '目录回读失败：' + str(cat))
+    hr('外部 Bundle 已压缩 %d 个，保留 %d 个。' % (processed, len(skipped)))
+    return dict(codec=codec, processed=processed, skipped=skipped)
+
+
+def repack_existing(root, data, args):
+    require(not args.crunch, '已有容器只支持无损重压缩，请取消 Crunch')
+    src = data / 'data.unity3d'
+    codec = 'lzma' if args.lzma else 'lz4hc'
+    dest = Path(args.dest).resolve() if args.dest else root.with_name(root.name + '-UnityFS')
+    require(root != dest and root not in dest.parents and not dest.exists(), '需要独立的新目录')
+    with src.open('rb') as f:
+        prefix, blocks, _, _, _ = bundle_header(f)
+        hr('已有 UnityFS v%d，%s · %d 块，原大小 %s → %s（保留纹理编码）' % (
+            struct.unpack_from('>I', prefix, 8)[0], prefix[12:].split(b'\0')[1].decode('ascii', 'replace'),
+            len(blocks), human(src.stat().st_size), codec))
+    if args.dry_run:
+        hr('已有容器不预判压缩收益，正式处理时逐块校验。')
+        return 0
+    require(args.yes, '请确认重新打包')
+    stage = make_stage(dest)
+    target = stage / src.relative_to(root)
+    shutil.copytree(root, stage, dirs_exist_ok=True,
+                    ignore=lambda folder, names: [src.name] if Path(folder) == data else [])
+    decoded = scan_bundle(src, target, codec)
+    require(scan_bundle(target) == decoded, '主容器回读失败')
+    stats = process_bundles(target.parent, codec)
+    marker = stage / '_pack_info.json'
+    if marker.is_file() and marker.stat().st_size <= 4 << 20:
+        try:
+            info = json.loads(marker.read_text(encoding='utf-8-sig'))
+        except ValueError:
+            info = None
+        if isinstance(info, dict) and info.get('format') == 'unityfs-container':
+            info.update(container_codec=codec, bundles=stats, root=str(root), dest=str(dest))
+            info.pop('seconds', None)
+            info['source_bytes'] = sum(p.stat().st_size for p in root.rglob('*') if p.is_file())
+            info['output_bytes'] = sum(p.stat().st_size for p in stage.rglob('*') if p.is_file() and p != marker)
+            marker.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding='utf-8')
+    publish_stage(stage, dest)
+    hr('主容器重新打包完成：%s → %s' % (human(src.stat().st_size), human((dest / src.relative_to(root)).stat().st_size)))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description='Unity 容器打包（可选 LZMA / Crunch）')
     ap.add_argument('--root', help='游戏根目录；默认从当前目录向上自动搜索')
+    ap.add_argument('--with-bundles', action='store_true', help='一并无损重压缩已有主容器与 Bundle')
     ap.add_argument('--dest', help='独立的成品目录')
     ap.add_argument('--crunch', action='store_true', help='额外做 Crunch 纹理重编码（有损、功耗上升）')
     ap.add_argument('--quality', type=int, default=255, help='Crunch 质量，默认 255')
@@ -927,7 +1261,14 @@ def main():
     hr('游戏目录 : %s' % root)
     hr('数据目录 : %s' % data.name)
 
+    if args.with_bundles:
+        if args.loose:
+            ap.error('一并打包 Bundle 需要容器模式')
+        validate_tree(root)
+        report_bundles(data)
     if (data / 'data.unity3d').is_file():
+        if args.with_bundles:
+            return repack_existing(root, data, args)
         hr('!! 这个游戏已经是打包状态（存在 data.unity3d），无需再打包。')
         return 3
 
@@ -1076,6 +1417,8 @@ def main():
                  'unityfs_version': None if args.loose else bundle_format(version),
                  'source_bytes': src_total,
                  'seconds': round(time.perf_counter() - start, 1)}
+        if args.with_bundles:
+            stats['bundles'] = process_bundles(stage / data.name, stats['container_codec'])
         out_files = [p for p in stage.rglob('*') if p.is_file()]
         stats['output_bytes'] = sum(p.stat().st_size for p in out_files)
         stats['files'] = len(out_files)

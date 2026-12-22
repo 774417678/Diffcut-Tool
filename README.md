@@ -8,6 +8,7 @@ Diffcut Tool（DT）是一个 Windows 游戏库和独立副本生成工具。它
 
 - 拖入游戏文件夹或游戏主程序 EXE 即可加入处理队列，点击「处理选中」或「处理全部」生成副本。只想完整复制时选「原样加入」。
 - 游戏库默认读取工具同目录的 `game/`，可在「设置 → 启动器」切换，不自动迁移游戏。直接把完整游戏文件夹放进去也能加入库；原版游戏仍可直接运行自己的 EXE。
+- 选中游戏后点「生成快捷方式」，在游戏目录生成 `游戏库显示名快捷启动.cmd`，可以单独移动脚本，也可以和游戏目录一起移动；双击时不打开游戏库。也支持 `Diffcut Tool.exe --launch [游戏目录] [--translation 译表.json]`，省略目录使用当前工作目录。详情见[便携包使用说明](app/README.md#快捷启动)。
 - MV/MZ 差分副本保留本地 `save` 的原相对路径、文件字节和空目录；不会迁移 AppData 等系统用户目录中的存档。建议先验证副本的启动、读档和常用场景，再考虑清理原版。
 - 主窗口启动后可后台检查 [GitHub Releases](https://github.com/774417678/Diffcut-Tool/releases/latest)，不发送游戏信息。也可在「设置」手动检查。点击「发现新版」或「增量更新」，确认后只下载匹配版本的增量包，校验后退出、替换并重启启动器。没有匹配包才提示打开发布页。详见 [更新与发布](docs/windows-update.md)。
 - [Android 0.3.1 测试版下载](https://github.com/774417678/Diffcut-Tool/releases/tag/android-v0.3.1) · [使用说明](android/README.md)：离线扫描内部存储 `DiffcutTool/game/`，MV、MZ 放在同一层；支持标准游戏及兼容的 v2 差分和外挂译表。手机请用原版或「独立运行版」，不要选需要 Windows 启动器的「DCTool 版」。
@@ -48,13 +49,13 @@ Diffcut Tool（DT）是一个 Windows 游戏库和独立副本生成工具。它
 - 处理期间可打开设置、启动游戏。整批使用开始时的参数；切换目录和运行库恢复暂时锁定。中断会停止整批，未完成项可重新处理，已入库的游戏和已收录的运行库保留。
 - 支持长路径。低完整性环境下自动使用内置文件夹浏览。需要系统资源管理器时建议重新解压到普通可写目录；「设置 → 启动器 → 目录权限」提供显式授权入口。高完整性会限制写入，并不能解决路径超长问题。
 
-## 当前兼容性（Windows v2.4.3）
+## 当前兼容性（Windows v2.5.4）
 
 | 引擎 | 支持范围 |
 | --- | --- |
 | RPG Maker MV（Windows/NW.js） | 标准 `www/` 结构的游戏可生成原文件名图片差分，覆盖受支持的 `.png`、`.rpgmvp`。一些自定义加载方式或插件需逐游戏验证。 |
 | RPG Maker MZ（Windows/NW.js） | 标准网页根结构的游戏可生成原文件名图片差分，覆盖受支持的 `.png`、`.png_`。不保证所有插件兼容。 |
-| Unity（Windows 桌面） | 对符合 [unityfs-container](https://github.com/774417678/unityfs-container) 输入要求的松散 `_Data` 构建进行 UnityFS 重打包；默认 LZMA。可选 Crunch 会重编码纹理，有损。不是通用 Unity/Unity AssetBundle 压缩器。 |
+| Unity（Windows 桌面） | 对符合 [unityfs-container](https://github.com/774417678/unityfs-container) 输入要求的松散 `_Data` 构建进行 UnityFS 重打包；默认 LZMA。可选 Crunch 会重编码松散纹理，有损。可勾选「一并打包 Bundle」无损重压缩已有主容器与外部 Bundle。 |
 | RPG Maker XP / VX Ace 及其他普通 Windows 游戏 | 可以原样入库并使用原 EXE 启动，不支持生成当前的 MV/MZ 图片差分。已存在且自带启动器的旧 RVF 副本保留启动路由。 |
 
 ## 公共 NW.js（测试）
@@ -86,6 +87,12 @@ Diffcut Tool（DT）是一个 Windows 游戏库和独立副本生成工具。它
 3. **运行时合并。** 游戏启动时加载中间层，通过索引识别受支持的 `Image.src`、异步 XHR、`fetch` 和部分 NW.js 文件读取。命中差分时读取基准图、逐像素合并并验证，再向引擎返回还原后的图像数据；未命中时按原方式读取。这保证受支持图片的像素还原，不承诺 PNG 的编码字节完全相同，也不覆盖引擎的全部原生 I/O。
 
 Unity 路线独立于 RPG 差分，使用 [unityfs-container](https://github.com/774417678/unityfs-container) 将兼容的松散资源重新打入 `data.unity3d`。
+
+### 一并打包 Bundle（默认开启）
+
+可在设置 → Unity 关闭「一并打包 Bundle」并保存。队列中显示「Unity + Bundle」。关闭时按原流程打包松散资源，已有主容器的游戏原样复制。开启后，除松散游戏外，也可对旧版或原生 UnityFS 主容器重新打包，输出独立副本。已有主容器和外部 `.bundle` 跟随 LZ4HC / LZMA，只做无损重压缩；即使选择 Crunch，也不会再次有损编码这些纹理。
+
+对支持的本地 Addressables 二进制 v2 目录校验 CRC，按需同步包大小；配套 `catalog.hash` 时保留原目录和哈希。格式不支持、目录无法核验或 CRC 不匹配的外部包会原样保留并记录原因。主容器无法验证时停止，不发布损坏副本。请实际测试游戏加载、场景和存档后再决定是否保留原版。
 
 ### Unity 播放器兼容性
 
