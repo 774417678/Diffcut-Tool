@@ -40,7 +40,7 @@ internal sealed class SettingsDialog : Form {
         updateStatus=latest==null?"检查失败，请重试":latest>UpdateCheck.Current?"发现新版 v"+latest:
             latest==UpdateCheck.Current?"已是最新版 v"+latest:"本地高于 v"+latest;
         available = latest!=null && latest>UpdateCheck.Current ? latest : null;
-        release.Text=available==null?"打开发布页":"增量更新";
+        release.Text=available==null?"打开发布页":"安装更新";
         release.Visible=latest==null || available!=null;
         Invalidate();
     }
@@ -49,7 +49,7 @@ internal sealed class SettingsDialog : Form {
     void OpenRelease() {
         if (available!=null) {
             if (locked) { MessageBox.Show(this,"请等待当前操作结束。"); return; }
-            if (MessageBox.Show(this,"返回主窗口检查增量包？未保存的设置将被放弃。",Text,MessageBoxButtons.OKCancel)!=DialogResult.OK) return;
+            if (MessageBox.Show(this,"返回主窗口选择更新包？未保存的设置将被放弃。",Text,MessageBoxButtons.OKCancel)!=DialogResult.OK) return;
             RequestedUpgrade=available; DialogResult=DialogResult.Cancel; return;
         }
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(UpdateCheck.ReleasePage){UseShellExecute=true}); }

@@ -12,7 +12,7 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("2.5.4.0")]
+[assembly: AssemblyVersion("2.5.5.0")]
 public class Game {
  public string exe,name,engine,kind;
  public string QueueLabel {get{return name+"   /   "+engine;}}
