@@ -3,6 +3,12 @@ const assert=require('assert'),path=require('path'),{Worker,isMainThread,parentP
 const file=path.resolve(isMainThread ? process.argv[2]||path.join(__dirname,'../app/rpg/cgt-png/cgt-png-native.node') : workerData);
 const addon=require(file),{PNG}=require('../app/rpg/cgt-png/png.js');
 function check(){
+ const crypto=require('crypto');
+ for(const n of [0,1,55,56,64,65,4096,1048576]){
+  const input=crypto.randomBytes(n);
+  assert.deepStrictEqual(addon.sha256(input),crypto.createHash('sha256').update(input).digest());
+ }
+ assert.throws(()=>addon.sha256('not a buffer'),/buffer/i);
  const w=77,h=61,rgba=Buffer.alloc(w*h*4);
  for(let i=0;i<rgba.length;i++)rgba[i]=(i%16===3?0:(i*13+(i>>>8))&255);
  const options={filterType:0,deflateLevel:1,deflateStrategy:0};

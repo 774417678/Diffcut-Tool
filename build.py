@@ -1,5 +1,8 @@
 import os
 import argparse
+import hashlib
+import tarfile
+import urllib.request
 import shutil
 import tempfile
 import subprocess
@@ -28,8 +31,23 @@ def build_png_addon(output):
         # source tree or output directory has non-ASCII path components.
         stage = Path(tmp)
         shutil.copyfile(root/'native/png-addon.cpp', stage/'png-addon.cpp')
+        # Source build only. No network operations or extra DLLs at runtime.
+        archive = stage/'libdeflate.tar.gz'
+        local = os.environ.get('DCTOOL_LIBDEFLATE_ARCHIVE')
+        if local:
+            shutil.copyfile(local, archive)
+        else:
+            urllib.request.urlretrieve('https://codeload.github.com/ebiggers/libdeflate/tar.gz/refs/tags/v1.22', archive)
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != '7f343c7bf2ba46e774d8a632bf073235e1fd27723ef0a12a90f8947b7fe851d6':
+            raise ValueError('Unexpected libdeflate v1.22 archive')
+        with tarfile.open(archive) as tar:
+            tar.extractall(stage, filter='data')
+        subprocess.run(['cmake', '-G', 'MinGW Makefiles', '-S', 'libdeflate-1.22', '-B', 'obj',
+                        '-DCMAKE_BUILD_TYPE=Release', '-DLIBDEFLATE_BUILD_SHARED_LIB=OFF',
+                        '-DLIBDEFLATE_BUILD_GZIP=OFF', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5'], cwd=stage, check=True)
+        subprocess.run(['cmake', '--build', 'obj', '--parallel', '4'], cwd=stage, check=True)
         subprocess.run([compiler, '-std=c++17', '-O3', '-shared', '-static', '-s',
-                        'png-addon.cpp', '-lole32', '-lwindowscodecs', '-luuid',
+                        'png-addon.cpp', '-Ilibdeflate-1.22', 'obj/libdeflate.a', '-lbcrypt', '-lole32', '-lwindowscodecs', '-luuid',
                         '-o', 'cgt-png-native.node'], cwd=stage, check=True)
         shutil.copyfile(stage/'cgt-png-native.node', output)
 

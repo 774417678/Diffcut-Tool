@@ -4,6 +4,8 @@ Diffcut Tool（DT）是一个 Windows 游戏库和独立副本生成工具。它
 
 ## 下载与使用
 
+Windows v2.6.3：MV/MZ 差分图片复用私有基图摘要，保留完整 SHA-256 校验，使用 libdeflate 快速输出标准无损 PNG；不兼容时保留 WIC / Node.js 回退。
+
 在 GitHub **Releases** 下载 Windows x64 便携包，完整解压到可写目录，运行 `Diffcut Tool.exe`。Python 和图片处理依赖已随包提供（可选音频转码需另备 FFmpeg），无需另装 Python、Node.js 或 Unity 编辑器；Windows 需具备 .NET Framework 4.8。发行包不包含游戏、游戏引擎运行时或存档。
 
 - 拖入游戏文件夹或游戏主程序 EXE 即可加入处理队列，点击「处理选中」或「处理全部」生成副本。只想完整复制时选「原样加入」。
@@ -105,7 +107,7 @@ Unity 路线独立于 RPG 差分，使用 [unityfs-container](https://github.com
 
 ## 从源代码构建
 
-需要 Windows、.NET Framework 4.8 自带的 C# 编译器，以及装有 Pillow 的 Python。`python build.py` 编译 `app/Diffcut Tool.exe`。源码仓库不提交便携运行时二进制；如需运行自编译版，把本项目对应发行包中的 `engine/unityfs-container-portable/python/`（以及可选的 `crunch/`）放到 `app/engine/unityfs-container-portable/` 下。运行时仍使用本仓库的 `pack.py`。只运行成品时直接使用 Releases 的便携包。
+仅源码构建需要 Windows、.NET Framework 4.8 自带的 C# 编译器、装有 Pillow 的 Python 3.12+、CMake 和 x64 MinGW-w64（gcc、g++、mingw32-make）。构建时获取并验证 libdeflate v1.22 源码，离线时可用 `DCTOOL_LIBDEFLATE_ARCHIVE` 指向对应 GitHub 标签的 tar.gz。发行包静态链接 libdeflate，校验调用 Windows CNG；无需另装这些构建工具。`python build.py` 编译 `app/Diffcut Tool.exe`。源码仓库不提交便携运行时二进制；如需运行自编译版，把本项目对应发行包中的 `engine/unityfs-container-portable/python/`（以及可选的 `crunch/`）放到 `app/engine/unityfs-container-portable/` 下。运行时仍使用本仓库的 `pack.py`。只运行成品时直接使用 Releases 的便携包。
 
 发布完整便携包前需备齐上述 Python 和 Crunch，运行 `python release.py` 重新编译，并按程序集版本生成 ZIP 和 SHA-256 校验文件。`python -m unittest discover -s tests` 运行回归测试（需安装项目依赖）。
 
