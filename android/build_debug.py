@@ -12,7 +12,7 @@ JDK = Path(os.environ.get('DIFFCUT_JDK', 'E:/application/Android_studio/jbr')) /
 TOOLS = SDK / 'build-tools/34.0.0'
 ANDROID = SDK / 'platforms/android-34/android.jar'
 KEY = Path.home() / '.android/debug.keystore'
-OUT = HERE / 'app/build/Diffcut-Android-v0.5.0-debug.apk'
+OUT = HERE / 'app/build/Diffcut-Android-v0.4.6-debug.apk'
 
 
 def run(*args):

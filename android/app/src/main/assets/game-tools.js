@@ -4,43 +4,62 @@
     'use strict';
     if (window.DiffcutTools) return;
 
-    var speed = 1, noclip = false, patched = false;
-    function patch() {
-        if (patched) return;
-        patched = true;
+    var speed = 1, noclip = false, speedPatched = false, noclipPatched = false;
+    function patchSpeed() {
+        if (speedPatched || !window.SceneManager || typeof SceneManager.updateMain !== 'function') return;
+        speedPatched = true;
         try {
-            if (window.SceneManager && SceneManager.updateMain) {
-                var updateMain = SceneManager.updateMain;
-                SceneManager.updateMain = function () {
-                    if (typeof this._accumulator === 'number' && this._deltaTime > 0) {
-                        // Fixed-timestep loop (e.g. high refresh rate fixes): scale the step.
-                        var step = this._deltaTime;
-                        this._deltaTime = step / speed;
-                        try { updateMain.call(this); } finally { this._deltaTime = step; }
-                    } else {
-                        updateMain.call(this);
-                        for (var i = 1; i < speed; i++) this.updateScene();
-                    }
-                };
-            }
-            if (window.Game_Player) {
-                var canPass = Game_Player.prototype.canPass;
-                Game_Player.prototype.canPass = function (x, y, d) {
-                    return noclip ? true : canPass.call(this, x, y, d);
-                };
-            }
-        } catch (e) { }
+            var updateMain = SceneManager.updateMain;
+            SceneManager.updateMain = function () {
+                if (typeof this._accumulator === 'number' && this._deltaTime > 0) {
+                    // Fixed-timestep loop (e.g. high refresh rate fixes): scale the step.
+                    var step = this._deltaTime;
+                    this._deltaTime = step / speed;
+                    try { updateMain.call(this); } finally { this._deltaTime = step; }
+                } else {
+                    updateMain.call(this);
+                    for (var i = 1; i < speed; i++) this.updateScene();
+                }
+            };
+        } catch (e) { speedPatched = false; }
+    }
+    function patchNoclip() {
+        if (noclipPatched || !window.Game_Player || !Game_Player.prototype) return;
+        if (typeof Game_Player.prototype.canPass !== 'function') return;
+        noclipPatched = true;
+        try {
+            var canPass = Game_Player.prototype.canPass;
+            Game_Player.prototype.canPass = function (x, y, d) {
+                return noclip ? true : canPass.call(this, x, y, d);
+            };
+        } catch (e) { noclipPatched = false; }
+    }
+    function patch() {
+        patchSpeed();
+        patchNoclip();
     }
     setTimeout(patch, 100);
 
 
     function mapList() {
         if (!window.$dataMapInfos) return null;
-        var infos = $dataMapInfos, parents = {}, out = [];
-        for (var i = 1; i < infos.length; i++) if (infos[i] && infos[i].parent) parents[infos[i].parent] = true;
+        var infos = $dataMapInfos, out = [];
+        function fullName(start) {
+            var parts = [], seen = {}, info = start, depth = 0, index = start.id;
+            while (info && depth++ < 64) {
+                if (seen[index]) break;
+                seen[index] = true;
+                if (info.name) parts.unshift(info.name);
+                var parent = info.parentId != null ? info.parentId : info.parent;
+                if (!parent || !infos[parent]) break;
+                index = parent;
+                info = infos[parent];
+            }
+            return parts.join(' / ');
+        }
         for (var j = 1; j < infos.length; j++) {
             var info = infos[j];
-            if (info && info.name && !parents[j]) out.push({ id: j, name: info.name });
+            if (info && info.name) out.push({ id: j, name: fullName(info) });
         }
         return out;
     }
@@ -61,11 +80,11 @@
 
     window.DiffcutTools = {
         setSpeed: function (n) {
-            patch();
             speed = Math.min(16, Math.max(1, Number(n) || 1));
+            patch();
             return speed;
         },
-        setNoclip: function (on) { patch(); noclip = !!on; return noclip; },
+        setNoclip: function (on) { noclip = !!on; patch(); return noclip; },
         maps: mapList,
         battle: battle,
         teleport: function (id, x, y) {
