@@ -12,9 +12,10 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("2.6.1.0")]
+[assembly: AssemblyVersion("2.6.2.0")]
 public class Game {
  public string exe,name,engine,kind;
+ public double? Ratio {get;private set;}
  public string QueueLabel {get{return name+"   /   "+engine;}}
  public string Root {get{return Path.GetDirectoryName(exe);}}
  public bool Has(string x){return File.Exists(Path.Combine(Root,x));}
@@ -36,6 +37,7 @@ public class Game {
    if(g.Shared)g.kind=g.kind=="原版"?"公共 NW.js":g.kind+" + 公共 NW.js";
   }
   if(g.kind=="原版"&&(g.Has("Start-RVF.cmd")||g.Has("Audio.rvf")||g.Has("game.rvf")))g.kind="RVF";
+  g.Ratio=CompressionRatio.Read(d);
   return g;
  }
  public const string Marker=".diffcut-nw";
@@ -174,9 +176,10 @@ public partial class Library : Form {
             target.DragEnter += (s,e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
             target.DragDrop += (s,e) => EnqueuePaths((string[])e.Data.GetData(DataFormats.FileDrop));
         }
-        refresh.Tick += (s,e) => { ApplyTheme(false); RefreshInBackground(); };
+        refresh.Tick += (s,e) => { ApplyTheme(false); RefreshInBackground(); OfferEmbeddedLoaderUpdate(); };
         Shown += async (s,e) => {
             ApplyTheme(true); RefreshLibrary(); refresh.Start();
+            CheckEmbeddedLoaders();
             if (!storage.updates) return;
             var token = update.Token;
             var latest = await Task.Run(() => UpdateCheck.CheckAsync(token));
@@ -263,7 +266,7 @@ public partial class Library : Form {
     }
     void ApplyScan(List<Game> fresh) {
         if(fresh==null)return;
-        if (fresh.Count == games.Count && fresh.Zip(games, (a,b) => Paths.Equals(a.exe,b.exe) && a.name == b.name && a.engine == b.engine && a.kind == b.kind).All(equal => equal)) return;
+        if (fresh.Count == games.Count && fresh.Zip(games, (a,b) => Paths.Equals(a.exe,b.exe) && a.name == b.name && a.engine == b.engine && a.kind == b.kind && a.Ratio == b.Ratio).All(equal => equal)) return;
         games.Clear(); games.AddRange(fresh); TrimArt(); DrawLibrary();
     }
     void DrawLibrary() {
@@ -512,6 +515,7 @@ public partial class Library : Form {
         int option=batch.Codec;
         bool unity = g.engine == "Unity";
         string originalName = Path.GetFileName(g.Root);
+        long before = !raw && !dry ? await Task.Run(()=>CompressionRatio.TryMeasure(g.Root,token),token) : 0;
         if (originalName.StartsWith(".dt-", StringComparison.OrdinalIgnoreCase)) throw new IOException("目录名使用了工具保留前缀 .dt-。");
         string suffix = raw ? "" : unity ? "-UnityFS" : "-Delta";
         var output = Path.Combine(stage,"out");
@@ -537,6 +541,12 @@ public partial class Library : Form {
                 var manifest = Path.Combine(output, ".diffcut-entry");
                 if (!Paths.Equals(LibraryEntry(output), exe) || !Paths.Equals(EntryPoint(output), exe))
                     File.WriteAllText(manifest, Path.GetFileName(exe), Encoding.UTF8);
+            }
+            if(before>0) {
+                long after=await Task.Run(()=>CompressionRatio.TryMeasure(output,token),token);
+                try { CompressionRatio.Save(output,before,after); }
+                catch(IOException ex) { Append("未记录压缩率："+ex.Message); }
+                catch(UnauthorizedAccessException ex) { Append("未记录压缩率："+ex.Message); }
             }
             var final = FreeDestination(originalName + suffix);
             token.ThrowIfCancellationRequested();

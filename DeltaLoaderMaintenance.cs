@@ -1,0 +1,146 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+internal static class DeltaLoaderMaintenance {
+    // Published embedded loaders plus the Windows native PNG test package. Normalize CRLF/BOM only.
+    static readonly HashSet<string> Older = new HashSet<string> {
+        "a042615c767e5bc5e1d1852a32de69387774059dc5443cf4fd04c2bfe1c75af2",
+        "681dc41cdf9de44e718bcd8662b3a150fc186bfa072b6d433cd0a0be709139aa",
+        "f5fea6eff434e45e6d45d3ac3d5478d3e317b924e4248b9b6bf3a2fc9d70c29e",
+        "4f7b775206c5156d396819c5552df00cd53ebed74c4b86f5ab5691d2e903d992"
+    };
+    // The supported upgrade target ships alongside this launcher. Update together with the legacy list on the next loader release.
+    const string BundledId="bb5e11b21f6099bdda5a3d34aad2e7cbea871dc91776bbd4925897a19bc29979";
+    const string Tag="<script src=\"js/cgt-delta.js\"></script>";
+    internal sealed class Candidate {
+        internal readonly Game Game;
+        internal readonly string Path, Original;
+        internal Candidate(Game game,string path,string original) {Game=game;Path=path;Original=original;}
+    }
+    static string Digest(byte[] bytes) {
+        using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
+    }
+    static string Fingerprint(byte[] bytes) {
+        var text=new UTF8Encoding(false,true).GetString(bytes);
+        if(text.Length!=0 && text[0]=='\ufeff')text=text.Substring(1);
+        return Digest(Encoding.UTF8.GetBytes(text.Replace("\r\n","\n")));
+    }
+    static bool SafeFile(string root,string path) {
+        var dir=Path.GetDirectoryName(path);
+        var prefix=Path.GetFullPath(root).TrimEnd('\\')+"\\";
+        if(!Path.GetFullPath(path).StartsWith(prefix,StringComparison.OrdinalIgnoreCase) || !File.Exists(path))return false;
+        if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)return false;
+        for(var parent=new DirectoryInfo(dir);parent!=null;parent=parent.Parent)
+            if((parent.Attributes&FileAttributes.ReparsePoint)!=0)return false;
+        return true;
+    }
+    static byte[] ReadSmall(string path,int max) {
+        using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+            if(f.Length==0 || f.Length>max)throw new IOException("文件大小不符合加载器格式。");
+            var bytes=new byte[(int)f.Length];int pos=0,n;
+            while(pos<bytes.Length && (n=f.Read(bytes,pos,bytes.Length-pos))>0)pos+=n;
+            if(pos!=bytes.Length)throw new IOException("读取时文件发生变化。");
+            return bytes;
+        }
+    }
+    internal static byte[] Bundled(string source) {
+        var bytes=ReadSmall(source,256*1024);
+        var id=Fingerprint(bytes);
+        if(id!=BundledId)
+            throw new IOException("本机加载器不是可用于更新的版本。");
+        return bytes;
+    }
+    internal static Candidate Inspect(string root,Game g) {
+        if(!SafeFile(root,g.exe) || g.ExternalLoader || !g.UsesDeltaLoader)return null;
+        var core=g.engine=="MV"?"rpg_core.js":"rmmz_core.js";
+        var web=g.Has("www/js/"+core)?Path.Combine(g.Root,"www"):g.Root;
+        var js=Path.Combine(web,"js");var loader=Path.Combine(js,"cgt-delta.js");
+        if(!SafeFile(root,loader)||!SafeFile(root,Path.Combine(js,"cgt-index.json")) || !SafeFile(root,Path.Combine(js,"cgt-png","png.js")))return null;
+        var bytes=ReadSmall(loader,256*1024);var normalized=Fingerprint(bytes);
+        if(normalized==BundledId || !Older.Contains(normalized))return null;
+        var html=Path.Combine(web,"index.html");
+        if(!SafeFile(root,html))return null;
+        var page=Encoding.UTF8.GetString(ReadSmall(html,2*1024*1024));
+        if(page.IndexOf(Tag,StringComparison.Ordinal)<0 || page.IndexOf(Tag,StringComparison.Ordinal)!=page.LastIndexOf(Tag,StringComparison.Ordinal))return null;
+        return new Candidate(g,loader,Digest(bytes));
+    }
+    internal static string Replace(string root,Candidate expected,byte[] bundled) {
+        var current=Inspect(root,Game.Read(expected.Game.exe));
+        if(current==null || current.Original!=expected.Original || !String.Equals(current.Path,expected.Path,StringComparison.OrdinalIgnoreCase))
+            throw new IOException("加载器已变化，未覆盖。");
+        var nonce=Guid.NewGuid().ToString("N");
+        var temp=current.Path+"."+nonce+".tmp";
+        var backup=current.Path+"."+nonce+".bak";
+        try {
+            using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
+                file.Write(bundled,0,bundled.Length);file.Flush(true);
+            }
+            // Keep other writers out while rechecking, but allow the atomic rename.
+            using(var original=new FileStream(current.Path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete)) {
+                using(var sha=SHA256.Create()) {
+                    if(BitConverter.ToString(sha.ComputeHash(original)).Replace("-","").ToLowerInvariant()!=expected.Original)
+                        throw new IOException("加载器已变化，未覆盖。");
+                }
+                File.Replace(temp,current.Path,backup);
+            }
+            return backup;
+        } finally {if(File.Exists(temp))File.Delete(temp);}
+    }
+}
+
+public partial class Library {
+    List<DeltaLoaderMaintenance.Candidate> pendingLoaders;
+    string pendingLoaderRoot;
+    byte[] pendingLoaderBytes;
+    async void CheckEmbeddedLoaders() {
+        var root=GameFolder;var snapshot=games.ToArray();var token=update.Token;
+        try {
+            var source=Path.Combine(Base,"rpg","delta-bridge.js");
+            if(!File.Exists(source))return;
+            var bytes=await Task.Run(()=>DeltaLoaderMaintenance.Bundled(source),token);
+            var results=await Task.Run(()=>{
+                var found=new List<DeltaLoaderMaintenance.Candidate>();
+                var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach(var game in snapshot) {
+                    token.ThrowIfCancellationRequested();
+                    if(!game.UsesDeltaLoader || !seen.Add(game.Root))continue;
+                    try {var candidate=DeltaLoaderMaintenance.Inspect(root,game);if(candidate!=null)found.Add(candidate);}
+                    catch(IOException){} catch(UnauthorizedAccessException){} catch(ArgumentException){}
+                }
+                return found;
+            },token);
+            if(IsDisposed || token.IsCancellationRequested || !Paths.Equals(root,GameFolder) || results.Count==0)return;
+            pendingLoaderRoot=root;pendingLoaderBytes=bytes;pendingLoaders=results;
+            OfferEmbeddedLoaderUpdate();
+        } catch(OperationCanceledException){} catch(Exception ex){if(!IsDisposed)Append("检查差分加载器失败："+ex.Message);}
+    }
+    async void OfferEmbeddedLoaderUpdate() {
+        if(pendingLoaders==null || busy || updating || launching!=0 || IsDisposed || !Enabled || Form.ActiveForm!=this)return;
+        var candidates=pendingLoaders;var root=pendingLoaderRoot;var bytes=pendingLoaderBytes;
+        pendingLoaders=null;pendingLoaderRoot=null;pendingLoaderBytes=null;
+        if(!Paths.Equals(root,GameFolder))return;
+        var shown=String.Join("\r\n",candidates.Take(8).Select(c=>c.Game.name));
+        if(candidates.Count>8)shown+="\r\n…";
+        if(MessageBox.Show(this,"发现 "+candidates.Count+" 个游戏内置了旧版差分加载器：\r\n"+shown+
+            "\r\n\r\n请先退出这些游戏。是否更新为本机新版加载器？只替换加载器，并在原目录保留 .bak 备份；不修改差分资源或存档。",
+            "差分加载器更新",MessageBoxButtons.YesNo,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        busy=true;Enabled=false;
+        try {
+            var results=await Task.Run(()=>candidates.Select(c=>{
+                try {return new { Ok=true, Text=c.Game.name+"：已更新，备份 "+DeltaLoaderMaintenance.Replace(root,c,bytes) };}
+                catch(Exception ex){return new { Ok=false, Text=c.Game.name+"：未更新，"+ex.Message };}
+            }).ToArray());
+            if(IsDisposed)return;
+            foreach(var result in results)Append(result.Text);
+            int ok=results.Count(r=>r.Ok);
+            MessageBox.Show(this,"已更新 "+ok+" / "+results.Length+" 个差分加载器。"+(ok<results.Length?"未更新的项目请查看日志。":"重新启动游戏后生效。"),"差分加载器更新");
+        } finally {busy=false;if(!IsDisposed){Enabled=true;ShowSelection();}}
+    }
+}

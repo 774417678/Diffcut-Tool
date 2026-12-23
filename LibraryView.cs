@@ -185,7 +185,31 @@ public partial class Library {
             Ink.Write(g,game.name,heroFont,new Rectangle(462,133,185,42),ink.Text);
             string route=game.Shared?"公共 NW.js":game.Route();
             Ink.Write(g,"启动入口    "+route,Font,new Rectangle(386,181,351,24),ink.Muted);
+            DrawCompressionBar(g,game.Ratio);
         }
+    }
+    void DrawCompressionBar(Graphics g,double? ratio) {
+        var row=new Rectangle(380,265,614,17);
+        Ink.Fill(g,Color.FromArgb(205,ink.Night?Color.FromArgb(30,25,46):Color.FromArgb(249,245,255)),row,8);
+        Ink.Write(g,"体积",small,new Rectangle(388,265,54,17),ink.Text);
+        const int x=447, y=267, width=458, height=13, skew=4, cells=10;
+        var frame=new[]{new Point(x+skew,y),new Point(x+width,y),new Point(x+width-skew,y+height),new Point(x,y+height)};
+        using(var recess=new SolidBrush(Color.FromArgb(38,30,52)))g.FillPolygon(recess,frame);
+        using(var rim=new Pen(Color.FromArgb(224,186,113)))g.DrawPolygon(rim,frame);
+        var tint=ratio.HasValue?CompressionRatio.Tint(ratio.Value):Color.Transparent;
+        double remaining=Math.Min(100,Math.Max(0,ratio.GetValueOrDefault()));
+        for(int i=0;i<cells;i++) {
+            int left=x+3+(width-10)*i/cells, right=x+3+(width-10)*(i+1)/cells-2;
+            var cell=new[]{new Point(left+skew,y+2),new Point(right+skew,y+2),new Point(right,y+height-2),new Point(left,y+height-2)};
+            using(var empty=new SolidBrush(Color.FromArgb(83,70,100)))g.FillPolygon(empty,cell);
+            var amount=Math.Min(1,Math.Max(0,remaining*cells/100-i));
+            int filled=(int)Math.Round((right-left)*amount);
+            if(filled==0)continue;
+            cell[1].X=left+skew+filled;cell[2].X=left+filled;
+            using(var shine=new LinearGradientBrush(new Rectangle(left,y+2,right-left+skew,height-4),
+                ControlPaint.Light(tint,0.28f),ControlPaint.Dark(tint,0.12f),LinearGradientMode.Vertical))g.FillPolygon(shine,cell);
+        }
+        Ink.Write(g,ratio.HasValue?ratio.Value.ToString("0.#")+"%":"未记录",small,new Rectangle(912,265,75,17),ink.Text,true);
     }
     void Section(Graphics g,string text,string glyph,int x,int y,string count=null) {
         Ink.Glyph(g,glyph,x+9,y+16,ink.Violet);
