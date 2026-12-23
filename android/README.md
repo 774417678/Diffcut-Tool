@@ -1,4 +1,4 @@
-# Diffcut Tool · Android 0.4.5 测试版
+# Diffcut Tool · Android 0.4.6 测试版
 
 默认横屏，左侧选游戏、右侧启动或编辑按键，目录授权与重新扫描位于顶部。支持 Android 8.0 起的系统 WebView，建议使用近期版本。这里是独立的 Android Studio 工程，不附带游戏、RPG Maker 引擎或 NW.js。不申请全盘存储权限。播放器仅在主动检查移动端更新或下载裁剪插件时联网，游戏 WebView 与服务工作线程禁用网络加载；裁剪插件不申请联网权限。
 
@@ -17,11 +17,11 @@ DiffcutTool/
 
 3. MZ 的本地 Vorbis 解码 Worker 仅允许当前游戏来源的 `js/libs/vorbisdecoder.js`，不需要联网。网页根需要 `index.html`、`data/System.json` 以及 `js/rpg_core.js` 或 `js/rmmz_core.js`。横屏触控，方向键移动，A 确认、B 取消、Shift 加速，右上角菜单切换按键或离开。离开前先在游戏内保存。
 4. 播放器以游戏网页根的 `save/` 为准（MV 通常是 `www/save/`，MZ 通常是游戏根的 `save/`）。授权写入后直接读取并回写原格式：MV `.rpgsave`、MZ `.rmmzsave`，含标准全局索引、设置和已适配的 Drill 全局档。覆盖前保留上一份 `.diffcut-prev`。关闭游戏后可用电脑替换存档，再重新打开；不要在游戏运行中同时编辑。跨版本存档不保证可载入。
-5. 旧版用户更新后点「目录设置 → 重新授权」。首次连接时，可识别的旧手机档备份到 `save/Diffcut-Mobile-Legacy/`；仅当目标没有电脑版存档时自动迁入。已有电脑档时不自动合并或覆盖。原应用内存档仍保留；按键配置继续存在应用数据内。
+5. 旧版用户更新后点「设置 → 游戏库与维护 → 目录与存档授权 → 重新授权」。首次连接时，可识别的旧手机档备份到 `save/Diffcut-Mobile-Legacy/`；仅当目标没有电脑版存档时自动迁入。已有电脑档时不自动合并或覆盖。原应用内存档仍保留；按键配置继续存在应用数据内。
 
 ## 检查移动端更新
 
-在游戏库顶部点「检查更新」（窄屏显示「更新」）。应用查询 GitHub Releases，失败时尝试第三方 GH-Proxy；只识别带版本一致的播放器 APK 附件的 `android-vX.Y.Z` 发布，包含公开预发布。Windows 版本、裁剪插件、仅有 Git 标签或源码的版本不参加比较。检查会区分没有更新、未发布 APK 和网络失败，不下载 APK、不跳转浏览器、不自动安装。
+在「设置 → 游戏库与维护」点「检查移动端更新」。应用查询 GitHub Releases，失败时尝试第三方 GH-Proxy；只识别带版本一致的播放器 APK 附件的 `android-vX.Y.Z` 发布，包含公开预发布。Windows 版本、裁剪插件、仅有 Git 标签或源码的版本不参加比较。检查会区分没有更新、未发布 APK 和网络失败，不下载 APK、不跳转浏览器、不自动安装。
 
 ## Windows 副本兼容范围
 
@@ -31,9 +31,19 @@ DiffcutTool/
 
 不提供通用 Node / DLL 支持。已识别的桌面 Text2Frame 事件编写插件在移动端跳过，不执行磁盘写入。联网、跨版本存档转换、旧差分索引和译表管理不在本版支持范围。
 
+## 差分图加载性能
+
+在「设置 → 性能」可选 0–8 个 Worker，默认 6；0 使用串行模式，下次启动游戏生效。内存溢出或闪退时，请降低 Worker 数量。已手动选择过的档位不覆盖。并行只用于差分图重建，不是裁剪插件的工作线程数。同一张图的并发请求合并，关联差分帧共享已解码的基准图及其校验摘要。基准 PNG 用 Android 原生 Bitmap 解码，重建图通过 C++/系统 zlib 压缩后按原有 PNG 格式返回；原生库不可用时改用原 Java 路径。不修改游戏文件、差分格式或存档。
+
+「RGBA 直传」默认关闭，仅用于 MV 1.6 的兼容差分帧；非标准色彩元数据、未命中索引或直传失败时走常规 PNG 路径。若插件依赖 HTMLImageElement 或出现渲染问题，请关闭直传。
+
+## 大纹理兼容
+
+「设置 → 兼容性 → 大纹理兼容（MV / MZ）」默认开启，重新启动游戏后生效。MV 优先按可见小帧裁切超大图集；其余超限的 PNG/WebP 等图像或画布纹理按设备 WebGL 上限缩小上传，不动原文件、精灵尺寸和图集坐标，画面可能略有变软。不处理原生 Unity、任意 WebGL 插件或未能成功解码的图片。
+
 ## 可选插件：RPG Cut 1.1.1
 
-- 只玩游戏不需要插件。点「裁剪插件」下载或检查更新，不打开浏览器。直连 GitHub，失败后自动尝试第三方 GH-Proxy 加速；两者均限制 HTTPS、重定向域名及 32 MiB 大小。镜像能看到下载请求，不向线路发送游戏内容或目录。校验包名、签名、接口与版本，拒绝降级；Android 需要确认安装，首次使用可能提示允许此来源。没有发布附件时两条线路都会失败，可手动安装同签名插件。
+- 只玩游戏不需要插件。点「设置 → 游戏库与维护 → 裁剪插件」下载或检查更新，不打开浏览器。直连 GitHub，失败后自动尝试第三方 GH-Proxy 加速；两者均限制 HTTPS、重定向域名及 32 MiB 大小。镜像能看到下载请求，不向线路发送游戏内容或目录。校验包名、签名、接口与版本，拒绝降级；Android 需要确认安装，首次使用可能提示允许此来源。没有发布附件时两条线路都会失败，可手动安装同签名插件。
 - 插件是无桌面图标的独立 APK，主程序与插件互验签名。维护者使用相同的受控签名密钥构建两者，将 `Diffcut-RPG-Cut.apk` 作为独立预发布标签 `android-cut-v1` 的固定附件，不覆盖 Windows latest；更新提高插件 versionCode。调试签名仅用于本地测试，勿交付密钥。
 - 在游戏详情选「本地裁剪」，首次给插件单独授权 `DiffcutTool/game` 读写。只处理未裁剪的 MV/MZ 原版。保留原目录；同名 `-Delta` 副本不覆盖。需要与旧结果比较时勾选「另存为 -Delta-Android」，原有存档不会迁入新目录。采用隐藏临时目录，逐文件写后复核；无净收益或取消时不发布。请保持前台并预留一份副本空间。强制结束或断电可能遗留 `.dc-` 临时目录。成功后返回游戏库重新扫描，副本有独立网页存档及按键设置。
 - 工作线程 1–12，默认 7。线程数、差分强度和 WebP 选项在开始时记住。按图片尺寸与堆上限动态限制实际并发；线程数不是实际同时解码的大图数。进度按创建目录、图片分析、写入复核与最后发布的总步数计，不是字节比例或耗时估计。取消后等待工作线程退出再清理临时目录。
@@ -50,4 +60,4 @@ DiffcutTool/
 
 ## 构建
 
-Android Studio 打开本目录（AGP 8.7.3，Gradle 8.9，SDK 34）。Windows 命令行构建可用 `python android/build_debug.py`，需要标准调试密钥、JDK 17+（DIFFCUT_JDK）及 Android SDK 34/build-tools 34.0.0 和 37.0.0（D8；ANDROID_HOME）。裁剪插件还需 NDK 25.1.8937393 和 CMake 3.22.1。首次构建通过 CMake 获取并校验 libwebp 1.6.0；离线时将 `DIFFCUT_WEBP_ARCHIVE` 指向官方源码包 `libwebp-1.6.0.tar.gz`（Gradle 用 CMake 变量 `WEBP_ARCHIVE`）。原生库包含 arm64-v8a、armeabi-v7a 与 x86_64。libwebp 的 COPYING、PATENTS 随插件打包。两个安装包分别在 `app/build` 和 `cut/build`，仅供本地调试，非正式签名。独立脚本和 Gradle 使用相同 Java 源码、资源及清单。
+Android Studio 打开本目录（AGP 8.7.3，Gradle 8.9，SDK 34）。Windows 命令行构建可用 `python android/build_debug.py`，需要标准调试密钥、JDK 17+（DIFFCUT_JDK）及 Android SDK 34/build-tools 34.0.0 和 37.0.0（D8；ANDROID_HOME）。播放器与裁剪插件均需 NDK 25.1.8937393 和 CMake 3.22.1。仅裁剪插件首次构建通过 CMake 获取并校验 libwebp 1.6.0；离线时将 `DIFFCUT_WEBP_ARCHIVE` 指向官方源码包 `libwebp-1.6.0.tar.gz`（Gradle 用 CMake 变量 `WEBP_ARCHIVE`）。原生库包含 arm64-v8a、armeabi-v7a 与 x86_64，播放器另支持 x86。libwebp 的 COPYING、PATENTS 随插件打包。两个安装包分别在 `app/build` 和 `cut/build`，仅供本地调试，非正式签名。独立脚本和 Gradle 使用相同 Java 源码、资源及清单。

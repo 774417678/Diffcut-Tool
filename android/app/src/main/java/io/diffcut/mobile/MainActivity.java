@@ -153,22 +153,11 @@ public final class MainActivity extends Activity {
             refresh.setEnabled(!busy); refresh.setOnClickListener(v->scan(Uri.parse(saved),false));
             topBar.addView(new Space(this),dp(10),1);
         }
-        TextView update=action(topBar,compact?"更新":"检查更新",false);
-        update.setContentDescription("检查移动端更新");
-        update.setOnClickListener(v->checkMobileUpdate());
-        topBar.addView(new Space(this),dp(compact?6:10),1);
-        TextView plugin=action(topBar,"裁剪插件",false);
-        plugin.setOnClickListener(v->CutPlugin.open(this,null,false));
-        topBar.addView(new Space(this),dp(10),1);
-        TextView select=action(topBar,saved==null?"初始化游戏库":"目录设置",saved==null);
-        select.setEnabled(!busy);select.setOnClickListener(v->{
-            if(saved==null) {setup();return;}
-            new AlertDialog.Builder(this).setTitle("游戏目录").setMessage("内部存储 / DiffcutTool / game\n\n每款游戏放一个文件夹，MV 和 MZ 不分目录。复制完成后点“重新扫描”。\n\n存档优先使用游戏的 save 文件夹。旧版用户请重新授权写入；原有手机存档不会覆盖已有电脑档。")
-                .setPositiveButton("重新授权",(d,i)->pick()).setNeutralButton("初始化目录",(d,i)->setup()).setNegativeButton("关闭",null).show();
-        });
+        action(topBar,"设置",false).setOnClickListener(v->showSettings());
         LinearLayout title=new LinearLayout(this); title.setGravity(Gravity.CENTER_VERTICAL); body.addView(title);
         title.setPadding(dp(8),0,dp(8),0);text(title,"游戏库",compact?17:21,INK,true);spacer(title);
-        text(title,games.size()+" 款",13,MUTED,false);gap(body,compact?10:18);
+        text(title,games.size()+" 款",13,MUTED,false);
+        gap(body,compact?10:18);
         List<String> old=new ArrayList<>(library.getAll().keySet());old.removeAll(games.keySet());Collections.sort(old);
         if(!games.containsKey(selected) && !(showLegacy && selected!=null && old.contains(selected)))
             selected=games.isEmpty()?null:games.keySet().iterator().next();
@@ -356,6 +345,45 @@ public final class MainActivity extends Activity {
             while(c.moveToNext()) if(Document.MIME_TYPE_DIR.equals(c.getString(2))) folders.put(c.getString(1),c.getString(0));
         }
         return folders;
+    }
+    static final int DEFAULT_DELTA_WORKERS=6, MAX_DELTA_WORKERS=8;
+    static int deltaWorkers(android.content.SharedPreferences prefs) {
+        return Math.max(0,Math.min(MAX_DELTA_WORKERS,prefs.getInt("deltaWorkers",DEFAULT_DELTA_WORKERS)));
+    }
+    private void showSettings() {
+        String[] modes=new String[MAX_DELTA_WORKERS+1];
+        modes[0]="关闭并行（单线程）";
+        for(int i=1;i<modes.length;i++) modes[i]=i+" 个 Worker"+(i==DEFAULT_DELTA_WORKERS?"（默认）":"");
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout options=column(); options.setPadding(dp(22),dp(8),dp(22),dp(14)); scroll.addView(options);
+        text(options,"性能",17,INK,true);
+        text(options,"差分图重建 · Worker 数",14,INK,false);
+        text(options,"内存溢出或闪退时，请降低 Worker 数量。",14,MUTED,false);
+        Spinner workers=new Spinner(this);
+        android.widget.ArrayAdapter<String> adapter=new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_item,modes);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        workers.setAdapter(adapter); workers.setSelection(deltaWorkers(settings)); options.addView(workers);
+        CheckBox rgba=new CheckBox(this);
+        rgba.setText("RGBA 直传（实验性，仅 MV 1.6）");
+        rgba.setChecked(settings.getBoolean("deltaRgba",false)); options.addView(rgba);
+        gap(options,12); text(options,"兼容性",17,INK,true);
+        CheckBox large=new CheckBox(this); large.setText("大纹理兼容（MV / MZ）");
+        large.setChecked(settings.getBoolean("largeTextures",true)); options.addView(large);
+        text(options,"仅处理超过 GPU 纹理上限的图片，避免精灵变黑；必要时降低纹理清晰度，不改原图。",14,MUTED,false);
+        gap(options,12); text(options,"游戏库与维护",17,INK,true);
+        text(options,"内部存储 / DiffcutTool / game · 每款游戏一个文件夹",14,MUTED,false);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("设置")
+            .setView(scroll)
+            .setPositiveButton("保存，下次启动生效",(d,i)->settings.edit().putInt("deltaWorkers",workers.getSelectedItemPosition()).putBoolean("deltaRgba",rgba.isChecked()).putBoolean("largeTextures",large.isChecked()).apply())
+            .setNegativeButton("取消",null).create();
+        action(options,"目录与存档授权",false).setOnClickListener(v->{
+            dialog.dismiss();
+            new AlertDialog.Builder(this).setTitle("游戏目录与存档").setMessage("存档优先使用游戏的 save 文件夹。已有电脑档不会被旧手机档覆盖。未授权写入时，请重新授权 DiffcutTool 或 game。")
+                .setPositiveButton("重新授权",(d,i)->pick()).setNeutralButton("初始化目录",(d,i)->setup()).setNegativeButton("关闭",null).show();
+        });
+        action(options,"检查移动端更新",false).setOnClickListener(v->{dialog.dismiss();checkMobileUpdate();});
+        action(options,"裁剪插件",false).setOnClickListener(v->{dialog.dismiss();CutPlugin.open(this,null,false);});
+        dialog.show();
     }
     @Override protected void onDestroy() { worker.shutdownNow(); super.onDestroy(); }
 }

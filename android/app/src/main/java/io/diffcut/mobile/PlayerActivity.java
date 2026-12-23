@@ -42,7 +42,9 @@ public final class PlayerActivity extends Activity {
                         layout.postDelayed(()->saveNotice=false,4500);
                     }
                 }));
-                GameClient client=new GameClient(tree,host,getAssets(),link!=null);
+                android.content.SharedPreferences perf=getSharedPreferences("workspace",MODE_PRIVATE);
+                int workers=MainActivity.deltaWorkers(perf);
+                GameClient client=new GameClient(tree,host,getAssets(),link!=null,workers,perf.getBoolean("deltaRgba",false),perf.getBoolean("largeTextures",true));
                 runOnUiThread(()->{ if(!isFinishing()&&!isDestroyed()) {
                     saves=link;
                     if(link!=null) start(client,host);

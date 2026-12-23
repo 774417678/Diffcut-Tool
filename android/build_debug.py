@@ -12,7 +12,7 @@ JDK = Path(os.environ.get('DIFFCUT_JDK', 'E:/application/Android_studio/jbr')) /
 TOOLS = SDK / 'build-tools/34.0.0'
 ANDROID = SDK / 'platforms/android-34/android.jar'
 KEY = Path.home() / '.android/debug.keystore'
-OUT = HERE / 'app/build/Diffcut-Android-v0.4.5-debug.apk'
+OUT = HERE / 'app/build/Diffcut-Android-v0.4.6-debug.apk'
 
 
 def run(*args):
@@ -45,11 +45,10 @@ def build(cut=False):
             '--lib',ANDROID,'--output',d,d/'classes.jar')
         with ZipFile(d/'raw.apk','a') as apk:
             apk.write(d/'classes.dex','classes.dex')
-            if cut:
-                from build_native import build as native
-                for name, data in native(SDK,HERE):
-                    apk.writestr(name,data,compress_type=8)
-        run(TOOLS/'zipalign.exe','-f',4,d/'raw.apk',d/'aligned.apk')
+            from build_native import build as native
+            for name, data in native(SDK,HERE,cut=cut):
+                apk.writestr(name,data,compress_type=8)
+        run(TOOLS/'zipalign.exe','-f','-p',4,d/'raw.apk',d/'aligned.apk')
         signer = (JDK/'java.exe','-jar',TOOLS/'lib/apksigner.jar')
         run(*signer,'sign','--ks',KEY,'--ks-key-alias','androiddebugkey','--ks-pass','pass:android',
             '--key-pass','pass:android','--out',out,d/'aligned.apk')

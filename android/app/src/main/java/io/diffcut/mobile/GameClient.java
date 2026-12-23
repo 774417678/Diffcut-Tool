@@ -19,14 +19,22 @@ final class GameClient extends WebViewClient {
         this(tree,host,assets,false);
     }
     GameClient(GameTree tree,String host,android.content.res.AssetManager assets,boolean linkSaves) throws Exception {
+        this(tree,host,assets,linkSaves,MainActivity.DEFAULT_DELTA_WORKERS,false,true);
+    }
+    private final byte[] direct, largeTextures;
+    private static final String RGBA="__diffcut/rgba/";
+    GameClient(GameTree tree,String host,android.content.res.AssetManager assets,boolean linkSaves,int workers,boolean rgba,boolean large) throws Exception {
         this.tree=tree; this.host=host;
         saveScript=linkSaves?asset(assets,"linked-saves.js"):null;
         // MZ loads the same file once as a script and once as a dedicated Worker.
         // Only this game's exact decoder URL is added, not self, other games or remote origins.
         workerSources="MZ".equals(tree.engine)?"blob: https://"+host+"/js/libs/vorbisdecoder.js":"blob:";
-        images=tree.delta?new DeltaImages(tree):null;
+        images=tree.delta?new DeltaImages(tree,workers):null;
         translation=asset(assets,"translation.js");
-        atlas="MV".equals(tree.engine)?asset(assets,"mv-atlas.js"):null;
+        boolean mv="MV".equals(tree.engine);
+        atlas=large && mv?asset(assets,"mv-atlas.js"):null;
+        largeTextures=large?asset(assets,"large-textures.js"):null;
+        direct=rgba && images!=null && mv?asset(assets,"mv-delta-direct.js"):null;
     }
     private final byte[] atlas;
     private static byte[] asset(android.content.res.AssetManager assets,String name) throws IOException {
@@ -57,12 +65,12 @@ final class GameClient extends WebViewClient {
             }
             return html;
         }
-        if(atlas!=null && path.equalsIgnoreCase("js/rpg_core.js") && tree.size(path)>=0 && tree.size(path)<=4*1024*1024) {
-            byte[] source=DeltaImages.read(tree,path,4*1024*1024);
-            byte[] result=Arrays.copyOf(source,source.length+2+atlas.length);
-            result[source.length]='\n'; result[source.length+1]=';';
-            System.arraycopy(atlas,0,result,source.length+2,atlas.length);
-            return result;
+        if((largeTextures!=null || direct!=null) && path.equalsIgnoreCase("MV".equals(tree.engine)?"js/rpg_core.js":"js/rmmz_core.js")
+                && tree.size(path)>=0 && tree.size(path)<=4*1024*1024) {
+            byte[] patched=DeltaImages.read(tree,path,4*1024*1024);
+            if(atlas!=null) patched=append(patched,atlas);
+            if(largeTextures!=null) patched=append(patched,largeTextures);
+            return direct==null?patched:append(patched,direct);
         }
         // Fallen's optional PIXI title background requests a desktop-only video on mobile.
         // Skip only that decorative layer when no native MP4 is packaged; do not redirect story movies.
@@ -128,6 +136,16 @@ final class GameClient extends WebViewClient {
             String path=uri.getPath();
             if(path==null || !path.startsWith("/")) return fail(400);
             path=path.length()==1?"index.html":path.substring(1);
+            if(path.startsWith(RGBA)) {
+                if(direct==null || uri.getEncodedQuery()!=null) return fail(404);
+                DeltaImages.Raw raw=images.raw(path.substring(RGBA.length()));
+                if(raw==null) return fail(404);
+                Map<String,String> h=new HashMap<>();
+                h.put("Cache-Control","no-store");
+                h.put("X-Diffcut-Size",raw.size);
+                h.put("Content-Length",Integer.toString(raw.data.length));
+                return new WebResourceResponse("application/octet-stream",null,200,"OK",h,new ByteArrayInputStream(raw.data));
+            }
             // MV mobile chooses M4A even when a desktop distribution contains only OGG.
             if(path.endsWith(".m4a") && !tree.exists(path)) path=path.substring(0,path.length()-4)+".ogg";
             if(path.endsWith(".rpgmvm") && !tree.exists(path)) path=path.substring(0,path.length()-7)+".rpgmvo";
