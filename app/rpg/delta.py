@@ -257,7 +257,8 @@ PNG_ADDON='cgt-png-native.node'
 
 
 def _embed_loader(js):
-    shutil.copytree(HERE/'cgt-png',js/'cgt-png')
+    # Install the optional native addon once, next to the bridge (see below).
+    shutil.copytree(HERE/'cgt-png',js/'cgt-png',ignore=shutil.ignore_patterns(PNG_ADDON))
     shutil.copyfile(HERE/'delta-bridge.js',js/'cgt-delta.js')
     addon=HERE/'cgt-png'/PNG_ADDON
     if not addon.is_file():addon=HERE/PNG_ADDON

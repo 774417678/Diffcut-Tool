@@ -1,5 +1,6 @@
-cmake_minimum_required(VERSION 3.22)
-project(diffcut_webp C)
+cmake_minimum_required(VERSION 3.22.1)
+project(diffcut_native LANGUAGES C CXX)
+
 include(FetchContent)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 foreach(flag ANIM_UTILS CWEBP DWEBP GIF2WEBP IMG2WEBP VWEBP WEBPINFO WEBPMUX EXTRAS LIBWEBPMUX WEBP_JS)
@@ -13,7 +14,14 @@ set(WEBP_ENABLE_LIBGIF OFF CACHE BOOL "" FORCE)
 set(WEBP_ARCHIVE "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz" CACHE STRING "Pinned libwebp archive or local file")
 FetchContent_Declare(webpsrc URL "${WEBP_ARCHIVE}" URL_HASH SHA256=e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564)
 FetchContent_MakeAvailable(webpsrc)
+
 add_library(cutwebp SHARED cutwebp.c)
 target_include_directories(cutwebp PRIVATE ${webpsrc_SOURCE_DIR}/src)
 target_link_libraries(cutwebp PRIVATE webp)
 target_link_options(cutwebp PRIVATE -Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL)
+
+add_library(diffcutpng SHARED png.cpp)
+target_compile_features(diffcutpng PRIVATE cxx_std_17)
+target_compile_options(diffcutpng PRIVATE -O3 -Wall -Wextra)
+target_link_options(diffcutpng PRIVATE -Wl,-z,max-page-size=16384)
+target_link_libraries(diffcutpng PRIVATE z)

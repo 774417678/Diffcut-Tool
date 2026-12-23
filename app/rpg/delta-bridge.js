@@ -9,7 +9,18 @@ var MAX = 64 * 1024 * 1024;
 var rawKey=Symbol.for('cgt.rawFiles.v2');
 var raw=fs[rawKey] || {sync:fs.readFileSync,async:fs.readFile,promise:fs.promises && fs.promises.readFile};
 function check(ok, reason) { if (!ok) throw new Error('CGT: ' + reason); }
-function hash(data) { return crypto.createHash('sha256').update(data).digest(); }
+function hash(data,codec) {
+    if(codec && typeof codec.sha256==='function') {
+        try {
+            var digest=codec.sha256(data);
+            if(B.isBuffer(digest) && digest.length===32)return digest;
+        } catch(e) { /* Legacy hosts can still verify with Node. */ }
+    }
+    return crypto.createHash('sha256').update(data).digest();
+}
+// Only private, immutable buffers returned by unpackBase are eligible.
+// Public decode() inputs are caller-owned; never memoize their digest.
+var verifiedBases = new WeakMap();
 function dimensions(w,h) {
     check(Number.isInteger(w) && Number.isInteger(h) && w>0 && h>0 && w<=65536 && h<=65536 && w*h*4<=MAX, 'invalid dimensions');
 }
@@ -17,7 +28,8 @@ function clock() { var t=process.hrtime();return t[0]*1000+t[1]/1000000; }
 function timer(profile) {
     return profile ? function(name,start){var now=clock();if(start!==undefined)profile[name]=(profile[name]||0)+now-start;return now;} : function(){};
 }
-function decode(base, p, w, h, mark) {
+function decode(base,p,w,h,mark){return decodeWithCodec(base,p,w,h,mark,null);}
+function decodeWithCodec(base, p, w, h, mark, codec) {
     mark=mark || timer(null);var start=mark();
     dimensions(w,h);
     var size=w*h*4, columns=Math.ceil(w/32), tiles=columns*Math.ceil(h/32);
@@ -26,7 +38,7 @@ function decode(base, p, w, h, mark) {
     function len(i) { check(!p.readUInt32LE(i+4),'oversized length'); return p.readUInt32LE(i); }
     var mode=p[9], body=len(28), packed=len(36);
     check(p.readUInt32LE(12)===w && p.readUInt32LE(16)===h && len(20)===size && packed===p.length-108,'size mismatch');
-    check(hash(base).equals(p.slice(44,76)), 'wrong base SHA-256');start=mark('verify',start);
+    check((verifiedBases.get(base) || hash(base,codec)).equals(p.slice(44,76)), 'wrong base SHA-256');start=mark('verify',start);
     if (mode===2) {
         check(!body && !packed && p.slice(44,76).equals(p.slice(76,108)), 'invalid identical image');
         return B.from(base);
@@ -57,7 +69,7 @@ function decode(base, p, w, h, mark) {
         check(cursor===body,'extra tile data');
     }
     start=mark('xor',start);
-    check(hash(result).equals(p.slice(76,108)), 'wrong target SHA-256');mark('verify',start);
+    check(hash(result,codec).equals(p.slice(76,108)), 'wrong target SHA-256');mark('verify',start);
     return result;
 }
 function readFile(file) {
@@ -82,16 +94,19 @@ function unpackBase(PNG,r,b,codec,expected,counts){
     if(codec && expected){
         try {
             var native=codec.decode(b,r.width,r.height);
-            if(B.isBuffer(native) && native.length===r.width*r.height*4 && hash(native).equals(expected)){
+            var digest=B.isBuffer(native) && native.length===r.width*r.height*4 && hash(native,codec);
+            if(digest && digest.equals(expected)){
+                verifiedBases.set(native,digest);
                 counts.nativeDecode++;return native;
             }
         } catch(e) {}
         counts.nativeFallback++;
     }
-    var im=PNG.sync.read(b);check(im.width===r.width && im.height===r.height,'PNG size');return im.data;
+    var im=PNG.sync.read(b);check(im.width===r.width && im.height===r.height,'PNG size');
+    verifiedBases.set(im.data,hash(im.data,codec));return im.data;
 }
 function render(PNG,r,base,delta,mark,codec,counts,pixelsOnly){
-    var pixels=decode(base,delta,r.width,r.height,mark), start=mark(), png;
+    var pixels=decodeWithCodec(base,delta,r.width,r.height,mark,codec), start=mark(), png;
     if(pixelsOnly)return pixels;
     if(codec){
         try {png=codec.encode(pixels,r.width,r.height);if(!B.isBuffer(png) || png.length<33)png=null;}catch(e){}

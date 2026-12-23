@@ -43,12 +43,14 @@ public final class PlayerActivity extends Activity {
                         layout.postDelayed(()->saveNotice=false,4500);
                     }
                 }));
-                GameClient client=new GameClient(tree,host,getAssets(),link!=null,true);
+                android.content.SharedPreferences perf=getSharedPreferences("workspace",MODE_PRIVATE);
+                int workers=MainActivity.deltaWorkers(perf);
+                GameClient client=new GameClient(tree,host,getAssets(),link!=null,true,workers,perf.getBoolean("deltaRgba",false),perf.getBoolean("largeTextures",true));
                 runOnUiThread(()->{ if(!isFinishing()&&!isDestroyed()) {
                     saves=link;
                     if(link!=null) start(client,host);
                     else new AlertDialog.Builder(this).setTitle("游戏目录尚未授权写入")
-                        .setMessage("要将游戏存档同步到 save，请返回游戏库，在目录设置中重新授权 DiffcutTool。继续以旧模式启动时，本次存档仅保留在应用内。")
+                        .setMessage("要将游戏存档同步到 save，请返回游戏库，在「设置 → 游戏库与维护 → 目录与存档授权」中重新授权游戏库目录。继续以旧模式启动时，本次存档仅保留在应用内。")
                         .setPositiveButton("返回游戏库",(d,i)->finish())
                         .setNegativeButton("用旧模式启动",(d,i)->start(client,host))
                         .setOnCancelListener(d->finish()).show();

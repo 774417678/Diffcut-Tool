@@ -12,7 +12,7 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("2.6.2.0")]
+[assembly: AssemblyVersion("2.6.3.0")]
 public class Game {
  public string exe,name,engine,kind;
  public double? Ratio {get;private set;}

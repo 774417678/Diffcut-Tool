@@ -4,6 +4,7 @@ Diffcut Tool 的非商业许可仅约束本项目原创部分。以下组件及�
 
 | 组件 | 用途及许可 | 随附声明 |
 | --- | --- | --- |
+| [libdeflate 1.22](https://github.com/ebiggers/libdeflate/tree/v1.22) | 静态链接，用于 PNG 无损编码，MIT。 | `app/rpg/cgt-png/libdeflate-LICENSE.txt` |
 | [pngjs](https://github.com/pngjs/pngjs) | RPG 图片的 PNG 编解码，MIT。Copyright (c) 2015 Luke Page & Original Contributors；基于 Copyright (c) 2012 Kuba Niegowski。 | `app/rpg/cgt-png/LICENSE` |
 | [unityfs-container](https://github.com/774417678/unityfs-container) | UnityFS 打包器，MIT。Copyright (c) 2026 Cinene。DT 集成版 `pack.py` 增加独立输出路径等适配；该文件按上游 MIT 分发。 | `app/engine/unityfs-container-portable/LICENSE` |
 | [CPython](https://www.python.org/) 及 Python 运行库依赖 | Windows 便携包所含组件；包括 NumPy、Pillow、lz4、UnityPy 等。 | `app/engine/unityfs-container-portable/THIRD_PARTY_NOTICES.md`、`licenses/`、以及便携 Python 目录中的许可和各包元数据 |

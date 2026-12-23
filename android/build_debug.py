@@ -47,7 +47,7 @@ def build():
             from build_native import build as native
             for name, data in native(SDK,HERE):
                 apk.writestr(name,data,compress_type=8)
-        run(TOOLS/'zipalign.exe','-f',4,d/'raw.apk',d/'aligned.apk')
+        run(TOOLS/'zipalign.exe','-f','-p',4,d/'raw.apk',d/'aligned.apk')
         signer = (JDK/'java.exe','-jar',TOOLS/'lib/apksigner.jar')
         run(*signer,'sign','--ks',KEY,'--ks-key-alias','androiddebugkey','--ks-pass','pass:android',
             '--key-pass','pass:android','--out',out,d/'aligned.apk')

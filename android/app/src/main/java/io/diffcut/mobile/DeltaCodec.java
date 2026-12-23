@@ -35,9 +35,18 @@ final class DeltaCodec {
         } catch(DataFormatException e) { throw new IOException("CGT: zlib",e); }
         finally { z.end(); }
     }
+    static final class Base {
+        private final byte[] rgba, digest;
+        // Takes ownership; reconstructors must never mutate these pixels.
+        Base(byte[] rgba) { this.rgba=rgba; digest=hash(rgba); }
+        int size() { return rgba.length+digest.length; }
+    }
     static byte[] decode(byte[] base,byte[] payload,int w,int h) throws IOException {
+        return decode(new Base(base),payload,w,h);
+    }
+    static byte[] decode(Base base,byte[] payload,int w,int h) throws IOException {
         int length=size(w,h), cols=(w+31)/32, tiles=cols*((h+31)/32);
-        check(base.length==length && payload.length>=108 && payload.length<=MAX+1310832,"length");
+        check(base.rgba.length==length && payload.length>=108 && payload.length<=MAX+1310832,"length");
         ByteBuffer p=ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN);
         check(p.getLong()==0x41544c4544544743L && p.get()==1,"magic/version");
         int mode=p.get();
@@ -45,13 +54,13 @@ final class DeltaCodec {
         long body=p.getLong(), packed=p.getLong();
         check(packed==payload.length-108,"packed length");
         byte[] before=new byte[32], after=new byte[32]; p.get(before); p.get(after);
-        check(Arrays.equals(before,hash(base)),"base SHA-256");
+        check(Arrays.equals(before,base.digest),"base SHA-256");
         if(mode==2) {
             check(body==0 && packed==0 && Arrays.equals(before,after),"duplicate");
-            return base;
+            return base.rgba;
         }
         check(packed>0 && ((mode==0 && body==length) || (mode==1 && body>4 && body<=length+4*tiles+4)),"mode/body");
-        byte[] raw=inflate(payload,(int)body), out=base.clone();
+        byte[] raw=inflate(payload,(int)body), out=base.rgba.clone();
         if(mode==0) {
             for(int i=0;i<length;i++) out[i]^=raw[i];
         } else {
@@ -75,24 +84,28 @@ final class DeltaCodec {
         check(Arrays.equals(after,hash(out)),"target SHA-256");
         return out;
     }
-    private static void chunk(DataOutputStream out,String tag,byte[] bytes) throws IOException {
-        byte[] name=tag.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-        CRC32 crc=new CRC32(); crc.update(name); crc.update(bytes);
-        out.writeInt(bytes.length); out.write(name); out.write(bytes); out.writeInt((int)crc.getValue());
+    private static void chunk(ByteBuffer out,int tag,byte[] bytes) {
+        CRC32 crc=new CRC32();
+        out.putInt(bytes.length);
+        int start=out.position(); out.putInt(tag).put(bytes);
+        crc.update(out.array(),start,4+bytes.length); out.putInt((int)crc.getValue());
+    }
+    static byte[] packPng(byte[] packed,int w,int h,byte[] color,byte[] prefix) throws IOException {
+        size(w,h); check(prefix.length==0 || prefix.length==32,"PNG prefix");
+        ByteBuffer out=ByteBuffer.allocate(57+color.length+packed.length+(prefix.length==0?0:16));
+        out.putLong(0x89504e470d0a1a0aL);
+        chunk(out,0x49484452,ByteBuffer.allocate(13).putInt(w).putInt(h).put((byte)8).put((byte)6).array());
+        out.put(color);
+        chunk(out,0x49444154,packed); chunk(out,0x49454e44,new byte[0]);
+        if(prefix.length!=0) { System.arraycopy(out.array(),16,out.array(),32,out.position()-16); System.arraycopy(prefix,0,out.array(),0,32); }
+        return out.array();
     }
     static byte[] png(byte[] rgba,int w,int h,byte[] color,byte[] prefix) throws IOException {
         check(rgba.length==size(w,h) && (prefix.length==0 || prefix.length==32),"PNG size");
-        ByteArrayOutputStream bytes=new ByteArrayOutputStream(); DataOutputStream out=new DataOutputStream(bytes);
-        out.writeLong(0x89504e470d0a1a0aL);
-        chunk(out,"IHDR",ByteBuffer.allocate(13).putInt(w).putInt(h).put((byte)8).put((byte)6).array());
-        out.write(color);
         ByteArrayOutputStream packed=new ByteArrayOutputStream(); Deflater z=new Deflater(1);
         try(DeflaterOutputStream stream=new DeflaterOutputStream(packed,z,32768)) {
             for(int i=0;i<h;i++) { stream.write(0); stream.write(rgba,i*w*4,w*4); }
         } finally { z.end(); }
-        chunk(out,"IDAT",packed.toByteArray()); chunk(out,"IEND",new byte[0]);
-        byte[] png=bytes.toByteArray();
-        if(prefix.length==0) return png;
-        return ByteBuffer.allocate(png.length+16).put(prefix).put(png,16,png.length-16).array();
+        return packPng(packed.toByteArray(),w,h,color,prefix);
     }
 }

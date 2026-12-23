@@ -1,5 +1,9 @@
 // Windows x64 Node-API codec using WIC (no third-party runtime DLLs).
 #include <windows.h>
+#include <bcrypt.h>
+#include "libdeflate.h"
+#include <memory>
+#include <cstdint>
 #include <wincodec.h>
 #include <objidl.h>
 #include <cmath>
@@ -98,7 +102,7 @@ void stripMetadata(unsigned char* bytes,size_t& count){
  }
  check(end&&src==count,"Invalid WIC PNG end");count=dst;
 }
-Value encode(Env env,Info info){
+Value encodeWic(Env env,Info info){
  try {
   Request r(env,info);check(r.rgba==r.bytes,"RGBA length mismatch");
   Apartment apt;Com<IWICImagingFactory> w;factory(w);Com<IStream> stream;
@@ -122,11 +126,67 @@ Value encode(Env env,Info info){
   check(!api().copy(env,outputBytes,lock.bytes,nullptr,&out),"Cannot allocate PNG output");return out;
  }catch(const std::exception& e){api().error(env,nullptr,e.what());return nullptr;}
 }
+
+struct Provider {
+ BCRYPT_ALG_HANDLE handle=nullptr;
+ Provider(){check(BCryptOpenAlgorithmProvider(&handle,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0,"SHA-256 unavailable");}
+ ~Provider(){if(handle)BCryptCloseAlgorithmProvider(handle,0);}
+};
+Value digest(Env e, Info info){
+ try{
+  static Provider provider;Value args[2],out;size_t n=2,len=0;void *data=nullptr;bool ok=false;
+  check(!api().args(e,info,&n,args,nullptr,nullptr)&&n==1&&!api().buffer(e,args[0],&ok)&&ok&&!api().data(e,args[0],&data,&len)&&len<=67108864,"expected bounded Buffer");
+  unsigned char b[32];
+  BCRYPT_HASH_HANDLE h=nullptr;
+  check(BCryptCreateHash(provider.handle,&h,nullptr,0,nullptr,0,0)>=0,"create failed");
+  bool success=(!len || BCryptHashData(h,(PUCHAR)data,(ULONG)len,0)>=0) && BCryptFinishHash(h,b,32,0)>=0;
+  BCryptDestroyHash(h);
+  check(success,"hash failed");
+  check(!api().copy(e,32,b,nullptr,&out),"allocation failed");return out;
+ }catch(const std::exception& err){api().error(e,nullptr,err.what());return nullptr;}
+}
+
+using Byte=unsigned char;
+void be32(Byte* p, uint32_t n){p[0]=n>>24;p[1]=n>>16;p[2]=n>>8;p[3]=n;}
+void chunk(Byte* p,const char* tag,size_t n){
+ be32(p,uint32_t(n));std::memcpy(p+4,tag,4);
+ be32(p+8+n,libdeflate_crc32(0,p+4,n+4));
+}
+// Pixels stay straight RGBA. The caller manages original color chunks.
+Value encode(Env env,Info info){
+ try {
+  Request r(env,info);check(r.bytes==r.rgba,"RGBA length mismatch");
+  const size_t pitch=size_t(r.stride)+1, size=pitch*r.h;
+  constexpr int level=1;
+  using C=libdeflate_compressor;
+  std::unique_ptr<C,decltype(&libdeflate_free_compressor)> codec(libdeflate_alloc_compressor(level),libdeflate_free_compressor);
+  check(bool(codec),"Cannot allocate compressor");
+  const size_t cap=libdeflate_zlib_compress_bound(codec.get(),size);
+  check(cap<=80*1024*1024-57,"PNG capacity exceeded");
+  auto packed=std::unique_ptr<Byte[]>(new Byte[cap]);size_t n;
+  {
+   auto scan=std::unique_ptr<Byte[]>(new Byte[size]);
+   for(size_t y=0;y<r.h;y++){
+    Byte* row=scan.get()+y*pitch;row[0]=0;
+    std::memcpy(row+1,r.input+y*r.stride,r.stride);
+   }
+   n=libdeflate_zlib_compress(codec.get(),scan.get(),size,packed.get(),cap);
+   check(n && n<=cap,"Compression failed");
+  }
+  Value out;void* data=nullptr;check(!api().alloc(env,n+57,&data,&out),"Cannot allocate PNG");
+  Byte* p=static_cast<Byte*>(data);
+  const Byte sig[]={137,80,78,71,13,10,26,10};std::memcpy(p,sig,8);
+  be32(p+16,r.w);be32(p+20,r.h);p[24]=8;p[25]=6;p[26]=p[27]=p[28]=0;
+  chunk(p+8,"IHDR",13);std::memcpy(p+41,packed.get(),n);chunk(p+33,"IDAT",n);chunk(p+45+n,"IEND",0);
+  return out;
+ }catch(const std::exception&){return encodeWic(env,info);}
+}
+
 } // namespace
 extern "C" __declspec(dllexport) int node_api_module_get_api_version_v1(){return 1;}
 extern "C" __declspec(dllexport) Value napi_register_module_v1(Env env,Value exports){
  const auto& a=api();if(!a.fn)return exports;
- for(const auto& def:{std::pair<const char*,Callback>{"decode",decode},{"encode",encode}}){
+ for(const auto& def:{std::pair<const char*,Callback>{"decode",decode},{"encode",encode},{"sha256",digest}}){
   Value f;if(a.fn(env,def.first,size_t(-1),def.second,nullptr,&f)||a.set(env,exports,def.first,f)){a.error(env,nullptr,"Cannot initialize PNG addon");return nullptr;}
  }
  return exports;

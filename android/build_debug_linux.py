@@ -54,7 +54,7 @@ def keystore():
 
 def native_libraries():
     if os.environ.get('DIFFCUT_SKIP_NATIVE') == '1':
-        print('警告：跳过原生 WebP 编码器，裁剪将不能尝试无损 WebP')
+        print('警告：跳过原生库（WebP 编码器与 PNG 压缩）')
         return []
     from build_native import build as native
     return list(native(SDK, HERE))
@@ -97,7 +97,7 @@ def build():
                 apk.write(dex, dex.name)
             for name, data in libs:
                 apk.writestr(name, data, compress_type=8)
-        run(zipalign, '-f', 4, d / 'raw.apk', d / 'aligned.apk')
+        run(zipalign, '-f', '-p', 4, d / 'raw.apk', d / 'aligned.apk')
         signer = (apksigner,) if apksigner.is_file() else (BIN / 'java', '-jar', tools / 'lib/apksigner.jar')
         run(*signer, 'sign', '--ks', KEY, '--ks-key-alias', 'androiddebugkey',
             '--ks-pass', 'pass:android', '--key-pass', 'pass:android', '--out', out, d / 'aligned.apk')

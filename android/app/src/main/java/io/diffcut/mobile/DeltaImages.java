@@ -13,9 +13,15 @@ import static io.diffcut.mobile.DeltaCodec.check;
 /** Read through the game's read-only SAF tree. Preserve the original wire prefix for the engine. */
 final class DeltaImages {
     private final GameTree tree;
-    private boolean reported;
+    private final boolean nativePng=NativePng.available();
+    private final java.util.concurrent.atomic.AtomicBoolean reported=new java.util.concurrent.atomic.AtomicBoolean();
+    private final DeltaWork work;
     private final Map<String,Frame> frames=new HashMap<>();
-    private final LruCache<String,byte[]> cache=new LruCache<String,byte[]>(20*1024*1024) {
+    // Keep decoded bases separately so large output PNGs cannot evict hot bases.
+    private final LruCache<String,DeltaCodec.Base> bases=new LruCache<String,DeltaCodec.Base>(20*1024*1024) {
+        @Override protected int sizeOf(String k,DeltaCodec.Base v) { return v.size(); }
+    };
+    private final LruCache<String,byte[]> cache=new LruCache<String,byte[]>(8*1024*1024) {
         @Override protected int sizeOf(String k,byte[] v) { return v.length; }
     };
     private static final class Frame {
@@ -46,7 +52,11 @@ final class DeltaImages {
         }
     }
     DeltaImages(GameTree tree) throws IOException,JSONException {
+        this(tree,MainActivity.DEFAULT_DELTA_WORKERS);
+    }
+    DeltaImages(GameTree tree,int workers) throws IOException,JSONException {
         this.tree=tree;
+        work=new DeltaWork(workers);
         JSONObject index=new JSONObject(new String(read(tree,"js/cgt-index.json",8*1024*1024),StandardCharsets.UTF_8));
         check(index.getInt("version")==2,"index version");
         JSONArray items=index.getJSONArray("files"); check(items.length()<=40000,"index size");
@@ -63,9 +73,18 @@ final class DeltaImages {
         try(DataInputStream in=new DataInputStream(tree.open(path))) { in.readFully(bytes); check(in.read()==-1,"file changed"); }
         return bytes;
     }
-    private byte[] base(Frame f) throws IOException {
-        String key="base:"+f.width+"x"+f.height+":"+f.base;
-        byte[] pixels=cache.get(key); if(pixels!=null) return pixels;
+    private DeltaCodec.Base base(Frame f) throws IOException {
+        String key=f.width+"x"+f.height+":"+f.base;
+        DeltaCodec.Base hit=bases.get(key); if(hit!=null) return hit;
+        return work.base(key,()->{
+            DeltaCodec.Base cached=bases.get(key);
+            if(cached!=null) return cached;
+            DeltaCodec.Base decoded=new DeltaCodec.Base(loadBase(f));
+            bases.put(key,decoded);
+            return decoded;
+        });
+    }
+    private byte[] loadBase(Frame f) throws IOException {
         byte[] png=read(tree,f.base,DeltaCodec.MAX+1310720);
         check(png.length>=33,"short base");
         ByteBuffer b=ByteBuffer.wrap(png); int off=0;
@@ -90,20 +109,37 @@ final class DeltaImages {
         check(image!=null,"base decode");
         try {
             check(image.getWidth()==f.width && image.getHeight()==f.height && image.getConfig()==Bitmap.Config.ARGB_8888 && image.getRowBytes()==4*f.width,"bitmap format");
-            pixels=new byte[DeltaCodec.size(f.width,f.height)]; image.copyPixelsToBuffer(ByteBuffer.wrap(pixels));
+            byte[] pixels=new byte[DeltaCodec.size(f.width,f.height)]; image.copyPixelsToBuffer(ByteBuffer.wrap(pixels));
+            return pixels;
         } finally { image.recycle(); }
-        cache.put(key,pixels); return pixels;
+    }
+    private byte[] pixels(Frame f) throws IOException {
+        return DeltaCodec.decode(base(f),read(tree,f.name,DeltaCodec.MAX+1310832),f.width,f.height);
+    }
+    static final class Raw {
+        final byte[] data;
+        final String size;
+        Raw(byte[] data,int w,int h) { this.data=data; size=w+"x"+h; }
+    }
+    Raw raw(String path) throws IOException {
+        Frame f=frames.get(path.toLowerCase(Locale.ROOT));
+        if(f==null || !(f.color.length==0 || (f.color.length==13 &&
+            ByteBuffer.wrap(f.color).getLong()==0x0000000173524742L && (f.color[8]&255)<=3))) return null;
+        return new Raw(work.frame("rgba:"+f.name,()->pixels(f)),f.width,f.height);
     }
     byte[] resolve(String path) throws IOException {
         if(!path.regionMatches(true,0,"img/",0,4)) return null;
         Frame f=frames.get(path.toLowerCase(Locale.ROOT)); if(f==null) return null;
-        synchronized(cache) {
-            byte[] hit=cache.get(f.name); if(hit!=null) return hit;
-            byte[] rgba=DeltaCodec.decode(base(f),read(tree,f.name,DeltaCodec.MAX+1310832),f.width,f.height);
-            byte[] png=DeltaCodec.png(rgba,f.width,f.height,f.color,f.prefix);
-            cache.put(f.name,png);
-            if(!reported) { Log.i("Diffcut","First delta frame verified"); reported=true; }
-            return png;
-        }
+        byte[] hit=cache.get(f.name); if(hit!=null) return hit;
+        return work.frame(f.name,()->{
+            byte[] cached=cache.get(f.name); if(cached!=null) return cached;
+            byte[] rgba=pixels(f);
+            byte[] packed=nativePng?NativePng.deflate(rgba,f.width,f.height):null;
+            byte[] data=packed==null?DeltaCodec.png(rgba,f.width,f.height,f.color,f.prefix):
+                DeltaCodec.packPng(packed,f.width,f.height,f.color,f.prefix);
+            if(data.length<=cache.maxSize()) cache.put(f.name,data);
+            if(reported.compareAndSet(false,true)) Log.i("Diffcut","First delta frame verified ("+(packed==null?"Java PNG":"native PNG")+")");
+            return data;
+        });
     }
 }
