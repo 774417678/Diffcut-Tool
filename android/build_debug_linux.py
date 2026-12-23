@@ -14,6 +14,9 @@ JDK = Path(os.environ.get('DIFFCUT_JDK') or os.environ.get('JAVA_HOME') or '')
 BIN = JDK / 'bin'
 ANDROID = SDK / 'platforms/android-34/android.jar'
 KEY = Path(os.environ.get('DIFFCUT_KEYSTORE') or Path.home() / '.android/debug.keystore')
+KEY_ALIAS = os.environ.get('DIFFCUT_KEY_ALIAS', 'androiddebugkey')
+STORE_PASSWORD = os.environ.get('DIFFCUT_KEYSTORE_PASSWORD', 'android')
+KEY_PASSWORD = os.environ.get('DIFFCUT_KEY_PASSWORD', STORE_PASSWORD)
 VERSION = re.search(r'android:versionName="([^"]+)"', (SRC / 'AndroidManifest.xml').read_text('utf-8')).group(1)
 OUT = HERE / 'app/build' / ('Diffcut-Android-v%s-debug.apk' % VERSION)
 
@@ -47,7 +50,7 @@ def keystore():
         return
     KEY.parent.mkdir(parents=True, exist_ok=True)
     run(find('keytool'), '-genkeypair', '-keystore', KEY, '-storetype', 'PKCS12',
-        '-storepass', 'android', '-keypass', 'android', '-alias', 'androiddebugkey',
+        '-storepass', STORE_PASSWORD, '-keypass', KEY_PASSWORD, '-alias', KEY_ALIAS,
         '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
         '-dname', 'CN=Android Debug,O=Android,C=US')
 
@@ -99,8 +102,9 @@ def build():
                 apk.writestr(name, data, compress_type=8)
         run(zipalign, '-f', '-p', 4, d / 'raw.apk', d / 'aligned.apk')
         signer = (apksigner,) if apksigner.is_file() else (BIN / 'java', '-jar', tools / 'lib/apksigner.jar')
-        run(*signer, 'sign', '--ks', KEY, '--ks-key-alias', 'androiddebugkey',
-            '--ks-pass', 'pass:android', '--key-pass', 'pass:android', '--out', out, d / 'aligned.apk')
+        run(*signer, 'sign', '--ks', KEY, '--ks-key-alias', KEY_ALIAS,
+            '--ks-pass', 'pass:' + STORE_PASSWORD, '--key-pass', 'pass:' + KEY_PASSWORD,
+            '--out', out, d / 'aligned.apk')
         run(*signer, 'verify', '--verbose', out)
     print(out, out.stat().st_size)
 

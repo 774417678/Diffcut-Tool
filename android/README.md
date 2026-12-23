@@ -70,3 +70,9 @@ Android Studio 打开本目录（AGP 8.7.3，Gradle 8.9，SDK 34）。命令行�
 - Linux：`python android/build_debug_linux.py`，从 `ANDROID_HOME`/`ANDROID_SDK_ROOT`（默认 `~/Android/Sdk`）和 `DIFFCUT_JDK`/`JAVA_HOME` 查找工具，缺少调试密钥时用 `keytool` 生成标准 debug keystore；同样需要 SDK 34、build-tools、NDK 25.1.8937393 和 CMake 3.22.1。设置 `DIFFCUT_SKIP_NATIVE=1` 可跳过原生库（本地裁剪将不能尝试无损 WebP，差分图改用 Java PNG 压缩）。
 
 首次构建通过 CMake 获取并校验 libwebp 1.6.0；离线时将 `DIFFCUT_WEBP_ARCHIVE` 指向官方源码包 `libwebp-1.6.0.tar.gz`（Gradle 用 CMake 变量 `WEBP_ARCHIVE`）。原生库包含 arm64-v8a、armeabi-v7a、x86_64 与 x86；libwebp 的 COPYING、PATENTS 随应用打包。安装包在 `app/build` 下，仅供本地调试，非正式签名。独立脚本和 Gradle 使用相同 Java 源码、资源及清单。
+
+## 自动发布
+
+同时提高 `android/app/src/main/AndroidManifest.xml` 与 `android/app/build.gradle` 中的 `versionName`、`versionCode` 并推送到 `main` 后，`.github/workflows/android-release.yml` 会自动构建 `Diffcut-Android-v<版本>-debug.apk`，创建 `android-v<版本>` 预发布并上传 APK；两条版本号不一致或版本没有变化时不会发布。也可以在 Actions 页面手动运行 `workflow_dispatch`，同名 tag 已存在时跳过。
+
+发布签名使用仓库 Secret `ANDROID_KEYSTORE_BASE64`（base64 编码的 PKCS12/JKS 密钥库，必须与历史 APK 使用同一签名密钥，否则已安装用户无法覆盖升级）。密钥别名与口令可分别用 `ANDROID_KEY_ALIAS`（默认 `androiddebugkey`）、`ANDROID_KEYSTORE_PASSWORD`（默认 `android`）和 `ANDROID_KEY_PASSWORD`（默认与密钥库口令相同）覆盖。
