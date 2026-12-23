@@ -34,7 +34,8 @@ public partial class Library {
             string source=Path.GetFullPath(Path.IsPathRooted(dictionary)?dictionary:Path.Combine(game.Root,dictionary));
             RunWorker("rpg/translation.py",new { root=game.Root,engine=game.engine,action="import",source },null).GetAwaiter().GetResult();
         }
-        using(var child=game.Launch(key)) {
+        var settings=game.UsesDeltaLoader?StoragePaths.Load():new StoragePaths();
+        using(var child=game.Launch(key,settings.deltaWorkers,settings.deltaDirect)) {
             if(game.kind=="RVF") { child.WaitForExit(); return child.ExitCode; }
         }
         return 0;

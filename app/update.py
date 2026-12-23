@@ -17,7 +17,7 @@ EXE = 'Diffcut Tool.exe'
 ALLOWED = {EXE, 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'unity.py', 'update.py',
            'engine/unityfs-container-portable/pack.py'} | {
     'rpg/' + name for name in ('delta.py', 'nw_runtime.py', 'codec.py', 'pixels.py', 'nwjs.json',
-                               'translation.py', 'translation-bridge.js', 'delta-bridge.js')}
+                               'translation.py', 'translation-bridge.js', 'delta-bridge.js', 'cgt-png-native.node')}
 LIMIT = 32 * 1024 * 1024
 FULL_LIMIT = 256 * 1024 * 1024
 ENGINE = 'engine/unityfs-container-portable/'

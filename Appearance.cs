@@ -67,6 +67,7 @@ internal sealed class Ink {
                 case "folder": g.DrawPolygon(p,new[]{new Point(-8,-6),new Point(-2,-6),new Point(0,-4),new Point(8,-4),new Point(8,6),new Point(-8,6)});g.DrawLine(p,-8,-1,8,-1); break;
                 case "search": g.DrawEllipse(p,-7,-7,10,10);g.DrawLine(p,2,2,7,7);break;
                 case "play": g.FillPolygon(b,new[]{new Point(-4,-7),new Point(7,0),new Point(-4,7)});break;
+                case "right": g.DrawLines(p,new[]{new Point(-2,-4),new Point(2,0),new Point(-2,4)});break;
                 case "down": g.DrawLines(p,new[]{new Point(-4,-2),new Point(0,2),new Point(4,-2)});break;
                 case "settings":
                     for (int n=0;n<3;n++) { int h=n*5-5,a=n==1?3:-3;g.DrawLine(p,-7,h,a-2,h);g.DrawLine(p,a+2,h,7,h);g.DrawEllipse(p,a-2,h-2,4,4); }break;
@@ -89,7 +90,7 @@ internal sealed class Ink {
 internal class TileButton : Button {
     public Ink Colors;
     public string StyleKey, Glyph;
-    public bool OnPaper;
+    public bool OnPaper, LeftAligned;
     public bool OnBanner;
     bool hover,pressed;
     internal TileButton(string label,string style,string icon,Action action) {
@@ -123,6 +124,12 @@ internal class TileButton : Button {
         if (Focused && ShowFocusCues) Ink.Fill(g,Color.Transparent,rect,10,primary?t.OnPrimary:t.Violet);
         int shift=pressed?1:0;
         if(choice){Ink.Write(g,Text,Font,new Rectangle(13,shift,Width-39,Height),fg); Ink.Glyph(g,"down",Width-18,Height/2,t.Muted);}
+        else if(LeftAligned) {
+            const int inset=14;
+            int right=String.IsNullOrEmpty(Glyph)?inset:32;
+            Ink.Write(g,Text,Font,new Rectangle(inset,shift,Math.Max(0,Width-inset-right),Height),fg);
+            Ink.Glyph(g,Glyph,Width-16,Height/2+shift,fg);
+        }
         else {
             int icon=String.IsNullOrEmpty(Glyph)?0:24;
             int tw=Math.Min(Width-10-icon,TextRenderer.MeasureText(Text,Font,Size.Empty,TextFormatFlags.NoPadding).Width);

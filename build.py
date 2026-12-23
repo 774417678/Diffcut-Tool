@@ -1,9 +1,44 @@
 import os
+import argparse
+import shutil
+import tempfile
 import subprocess
 from pathlib import Path
 from PIL import Image, ImageDraw
 
-os.chdir(Path(__file__).resolve().parent)
+root = Path(__file__).resolve().parent
+parser = argparse.ArgumentParser()
+parser.add_argument('--png-addon-only', type=Path, metavar='OUTPUT', help='Build only the Windows x64 PNG addon')
+opts = parser.parse_args()
+
+
+def build_png_addon(output):
+    if os.name != 'nt':
+        raise SystemExit('The Windows PNG addon must be built on Windows.')
+    compiler = shutil.which(os.environ.get('DCTOOL_CXX', 'g++'))
+    if not compiler:
+        raise SystemExit('Install WinLibs x86_64 MinGW-w64 g++, or set DCTOOL_CXX to its path.')
+    target = subprocess.check_output([compiler, '-dumpmachine'], text=True).strip()
+    if target != 'x86_64-w64-mingw32':
+        raise SystemExit(f'Expected x86_64-w64-mingw32 compiler, got {target!r}.')
+    output = output.resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='dctool-png-') as tmp:
+        # Use ASCII relative arguments so the MinGW linker also works when the
+        # source tree or output directory has non-ASCII path components.
+        stage = Path(tmp)
+        shutil.copyfile(root/'native/png-addon.cpp', stage/'png-addon.cpp')
+        subprocess.run([compiler, '-std=c++17', '-O3', '-shared', '-static', '-s',
+                        'png-addon.cpp', '-lole32', '-lwindowscodecs', '-luuid',
+                        '-o', 'cgt-png-native.node'], cwd=stage, check=True)
+        shutil.copyfile(stage/'cgt-png-native.node', output)
+
+
+if opts.png_addon_only:
+    build_png_addon(opts.png_addon_only)
+    raise SystemExit(0)
+build_png_addon(root/'app/rpg/cgt-png/cgt-png-native.node')
+os.chdir(root)
 im = Image.new('RGBA', (256, 256))
 d = ImageDraw.Draw(im)
 d.rounded_rectangle((4, 4, 252, 252), 68, '#7956B7')

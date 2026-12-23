@@ -12,7 +12,7 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("2.5.5.0")]
+[assembly: AssemblyVersion("2.6.1.0")]
 public class Game {
  public string exe,name,engine,kind;
  public string QueueLabel {get{return name+"   /   "+engine;}}
@@ -41,6 +41,7 @@ public class Game {
  public const string Marker=".diffcut-nw";
  public bool ExternalLoader {get{return (engine=="MV" || engine=="MZ") && Has(".diffcut-loader");}}
  public bool HasDelta {get{return Has("js/cgt-index.json") || Has("www/js/cgt-index.json");}}
+ public bool UsesDeltaLoader {get{return (engine=="MV" || engine=="MZ") && HasDelta && (ExternalLoader || kind.StartsWith("Delta",StringComparison.Ordinal));}}
  public bool ProcessedRpg {get{return ExternalLoader || kind=="Delta" || kind=="Delta + WebP" || kind=="WebP" || kind=="音频" || kind.EndsWith(" + 音频",StringComparison.Ordinal);}}
  public bool Shared { get {return String.Equals(Path.GetFileName(exe),Marker,StringComparison.OrdinalIgnoreCase);} }
  public string RuntimeKey(){
@@ -50,11 +51,24 @@ public class Game {
   return key;
  }
  public string Route(){if(Shared)return "公共 NW.js / "+RuntimeKey();if(kind!="RVF")return Path.GetFileName(exe);if(engine=="XP"&&Has("launch.py"))return "launch.py";return "Start-RVF.cmd";}
- public Process Launch(string verifiedKey=null){
+ public Process Launch(string verifiedKey=null,int deltaWorkers=StoragePaths.DefaultDeltaWorkers,bool deltaDirect=false){
+  var p=LaunchInfo(verifiedKey,deltaWorkers,deltaDirect);
+  var child=Process.Start(p);if(p.RedirectStandardInput)child.StandardInput.Close();return child;
+ }
+ internal ProcessStartInfo LaunchInfo(string verifiedKey,int deltaWorkers,bool deltaDirect=false){
   if(!File.Exists(exe))throw new IOException("找不到游戏程序，请重新添加。");var now=Read(exe);if(now.kind!=kind||now.engine!=engine)throw new IOException("游戏文件发生变动，请重新添加。");
   var p=new ProcessStartInfo(exe){WorkingDirectory=Root,UseShellExecute=false};
   p.EnvironmentVariables.Remove("DIFFCUT_NW_ROOT");
   p.EnvironmentVariables.Remove("DIFFCUT_RPG_HOME");
+  p.EnvironmentVariables.Remove("DCTOOL_DELTA_DIRECT");
+  p.EnvironmentVariables.Remove("DCTOOL_PNG_HOME");
+  p.EnvironmentVariables.Remove("DCTOOL_PNG_NATIVE");
+  if(UsesDeltaLoader){
+   var codecHome=Path.Combine(Library.Base,"rpg");
+   if(File.Exists(Path.Combine(codecHome,"cgt-png-native.node")) || File.Exists(Path.Combine(codecHome,"cgt-png","cgt-png-native.node")))p.EnvironmentVariables["DCTOOL_PNG_HOME"]=codecHome;
+   p.EnvironmentVariables["DCTOOL_DELTA_WORKERS"]=StoragePaths.ValidDeltaWorkers(deltaWorkers).ToString(System.Globalization.CultureInfo.InvariantCulture);
+   if(deltaDirect && engine=="MV")p.EnvironmentVariables["DCTOOL_DELTA_DIRECT"]="1";
+  }
   if(ExternalLoader){
    var home=Path.Combine(Library.Base,"rpg");
    if(Shared || !HasDelta || !File.Exists(Path.Combine(home,"delta-bridge.js")) || !File.Exists(Path.Combine(home,"cgt-png","png.js")))
@@ -85,7 +99,7 @@ public class Game {
    if(Route()=="launch.py"){p.FileName=Library.Python;p.Arguments="-B -u launch.py";p.CreateNoWindow=true;p.EnvironmentVariables.Remove("PYTHONHOME");p.EnvironmentVariables.Remove("PYTHONPATH");}
    else{p.FileName=Path.Combine(Environment.SystemDirectory,"cmd.exe");p.Arguments="/d /c Start-RVF.cmd";p.CreateNoWindow=true;p.RedirectStandardInput=true;}
   }
-  var child=Process.Start(p);if(p.RedirectStandardInput)child.StandardInput.Close();return child;
+  return p;
  }
 }
 // A low-integrity parent or executable can prevent the NW.js broker from starting.
@@ -437,7 +451,7 @@ public partial class Library : Form {
                 Append("校验公共运行库  " + key);
                 await RunPython("rpg/nw_runtime.py", new { root=g.Root, key });
             }
-            using (var p = g.Launch(key)) {
+            using (var p = g.Launch(key,storage.deltaWorkers,storage.deltaDirect)) {
                 Append("已创建进程 " + g.name + "  PID " + p.Id);
                 if (g.engine == "MV" || g.engine == "MZ") {
                     bool low = NwDiagnostics.IsLowIntegrity(p);

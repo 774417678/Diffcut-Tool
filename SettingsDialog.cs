@@ -7,20 +7,22 @@ using System.Windows.Forms;
 internal sealed class SettingsDialog : Form {
     Ink ink;
     readonly Pick theme=new Pick("跟随系统","白天","黑夜"), level=new Pick(Presets.Rpg), unity=new Pick(Presets.Unity);
-    readonly CheckBox withBundles=new CheckBox(), audioEnabled=new CheckBox();
+    readonly CheckBox withBundles=new CheckBox(), audioEnabled=new CheckBox(), deltaDirect=new CheckBox();
     readonly Pick audioQuality=new Pick("Q1 · 最小体积","Q2 · 空间优先","Q3 · 紧凑","Q4 · 节省空间","Q5 · 均衡","Q6 · 高音质","Q7 · 高保真（推荐）","Q8 · 更高保真","Q9 · 最高保真");
+    readonly Pick deltaWorkers=new Pick("0 · 关闭并行","1","2 · 推荐","3","4");
     readonly Pick webp=new Pick("关闭 · 仅差分","无损 WebP","有损 WebP");
     readonly NumericUpDown method=new NumericUpDown(), webQuality=new NumericUpDown();
     readonly NumericUpDown workers=new NumericUpDown(), threads=new NumericUpDown(), quality=new NumericUpDown();
     readonly CheckBox updates=new CheckBox(), twice=new CheckBox(), shared=new CheckBox();
     readonly TextBox path=new TextBox(), defaultPath=new TextBox();
-    readonly TileButton[] tabs=new TileButton[4];
+    readonly TileButton[] tabs=new TileButton[5];
     readonly Timer watch=new Timer { Interval=1500 };
     readonly string[] modes={"system","light","dark"};
-    readonly string[] names={"启动器","RPG Maker","Unity","RPG 音频"};
-    readonly string[] tips={"界面与游戏库","MV / MZ  ·  图片压缩","UnityFS  ·  容器与纹理","MV / MZ  ·  音频压缩"};
+    readonly string[] names={"启动器","RPG Maker","Unity","RPG 音频","性能"};
+    readonly string[] tips={"界面与游戏库","MV / MZ  ·  图片压缩","UnityFS  ·  容器与纹理","MV / MZ  ·  音频压缩","运行性能"};
     readonly Font heading=Ink.Type(21,true), small=Ink.Type(13);
-    TileButton browse, resetPath;
+    TileButton browse, resetPath, compression;
+    bool compressionExpanded;
     int page;
     internal StoragePaths Result { get; private set; }
     readonly bool locked;
@@ -60,12 +62,21 @@ internal sealed class SettingsDialog : Form {
         Text="设置  ·  Diffcut Tool"; AutoScaleMode=AutoScaleMode.None; Font=Ink.Type(14);
         FormBorderStyle=FormBorderStyle.FixedDialog;MinimizeBox=MaximizeBox=ShowInTaskbar=false;
         StartPosition=FormStartPosition.CenterParent;ClientSize=new Size(734,482); DoubleBuffered=true;
-        for(int i=0;i<tabs.Length;i++) {
-            int n=i; tabs[i]=ButtonAt(names[i],"quiet",22,88+i*48,142,()=>SelectPage(n));
+        tabs[0]=ButtonAt(names[0],"quiet",22,80,142,()=>SelectPage(0));
+        compression=ButtonAt("压缩参数","quiet",22,120,142,ToggleCompression);
+        compression.Glyph="right";
+        compression.AccessibleDescription="展开压缩参数二级选项";
+        for(int i=1;i<=3;i++) {
+            int n=i; tabs[i]=ButtonAt(names[i],"quiet",44,160+(i-1)*32,120,()=>SelectPage(n));
+            tabs[i].Height=31;
+            tabs[i].Visible=false;
         }
-        checkUpdate=ButtonAt("检查更新","active",24,313,138,CheckNow);
-        release=ButtonAt("打开发布页","quiet",24,355,138,OpenRelease);
+        tabs[4]=ButtonAt(names[4],"quiet",22,160,142,()=>SelectPage(4));
+        checkUpdate=ButtonAt("检查更新","active",22,329,142,CheckNow);
+        release=ButtonAt("打开发布页","quiet",22,371,142,OpenRelease);
         release.Visible=false;
+        foreach(var tab in tabs)tab.LeftAligned=true;
+        compression.LeftAligned=checkUpdate.LeftAligned=release.LeftAligned=true;
         FormClosed+=(s,e)=>checking.Cancel();
         Place(theme,462,96,216);
         Check(updates,"启动时在后台检测新版本",158);Check(twice,"双击游戏头像或名称启动游戏",190);twice.Width=326;
@@ -99,8 +110,10 @@ internal sealed class SettingsDialog : Form {
         audioEnabled.CheckedChanged+=(s,e)=>{audioQuality.Enabled=audioEnabled.Checked;Invalidate();};
         audioQuality.Changed=()=>Invalidate();
         Place(unity,420,84,258);Number(quality,161,255);Number(threads,211,16);
-        Check(withBundles,"一并打包 Bundle",287);withBundles.Name="WithBundles";
+        Check(withBundles,"一并打包 Bundle",287);withBundles.Name="WithBundles";withBundles.Width=190;
         unity.Changed=()=>{quality.Enabled=threads.Enabled=unity.SelectedIndex>=2;Invalidate();};
+        deltaWorkers.Name="DeltaWorkers";Place(deltaWorkers,462,84,216);
+        Check(deltaDirect,"RGBA 直传（实验性，仅 MV）",221);deltaDirect.Name="DeltaDirect";
         theme.Changed=()=>Apply(true);
         ButtonAt("重置此页","quiet",20,421,135,()=>LoadPage(new StoragePaths(),page));
         CancelButton=ButtonAt("取消","normal",478,421,99,()=>DialogResult=DialogResult.Cancel);
@@ -124,26 +137,39 @@ internal sealed class SettingsDialog : Form {
         if(n==0){theme.SelectedIndex=Array.IndexOf(modes,input.theme);updates.Checked=input.updates;twice.Checked=input.doubleClick;path.Text=locked?savedPath:DisplayPath(input);}
         if(n==1){level.SelectedIndex=Array.IndexOf(Presets.Levels,input.level);workers.Value=input.workers;shared.Checked=input.share;
             webp.SelectedIndex=input.webp;method.Value=input.webpMethod;webQuality.Value=input.webpQuality;}
+        if(n==4){deltaWorkers.SelectedIndex=StoragePaths.ValidDeltaWorkers(input.deltaWorkers);deltaDirect.Checked=input.deltaDirect;}
         if(n==3){audioEnabled.Checked=input.audioEnabled;audioQuality.SelectedIndex=input.audioQuality-1;audioQuality.Enabled=audioEnabled.Checked;}
         if(n==2){withBundles.Checked=input.withBundles;unity.SelectedIndex=input.unity;quality.Value=input.quality;threads.Value=input.threads;}
     }
     void SaveSettings() {
         try {
             var next=new StoragePaths {game=path.Text,theme=modes[theme.SelectedIndex],updates=updates.Checked,doubleClick=twice.Checked,
-                share=shared.Checked,level=Presets.Levels[level.SelectedIndex],workers=(int)workers.Value,
+                share=shared.Checked,level=Presets.Levels[level.SelectedIndex],workers=(int)workers.Value,deltaWorkers=deltaWorkers.SelectedIndex,deltaDirect=deltaDirect.Checked,
                 webp=webp.SelectedIndex,webpMethod=(int)method.Value,webpQuality=(int)webQuality.Value,
                 audioEnabled=audioEnabled.Checked,audioQuality=audioQuality.SelectedIndex+1,
                 unity=unity.SelectedIndex,withBundles=withBundles.Checked,quality=(int)quality.Value,threads=(int)threads.Value};
             next.Save();Result=next;DialogResult=DialogResult.OK;
         } catch(Exception ex){SelectPage(0);MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);}
     }
+    void ToggleCompression() {
+        compressionExpanded=!compressionExpanded;
+        for(int i=1;i<=3;i++)tabs[i].Visible=compressionExpanded;
+        tabs[4].Top=compressionExpanded?256:160;
+        compression.Glyph=compressionExpanded?"down":"right";
+        compression.AccessibleDescription=compressionExpanded?"收起压缩参数二级选项":"展开压缩参数二级选项";
+        if(!compressionExpanded && page>=1 && page<=3)SelectPage(0);
+        else compression.Invalidate();
+    }
     void SelectPage(int n) {
         page=n;
+        compression.StyleKey=n>=1 && n<=3?"active":"quiet";
+        compression.Invalidate();
         for(int i=0;i<tabs.Length;i++){tabs[i].StyleKey=n==i?"active":"quiet";tabs[i].Invalidate();}
         permissions.Visible=theme.Visible=updates.Visible=twice.Visible=path.Visible=browse.Visible=defaultPath.Visible=resetPath.Visible=n==0;
         level.Visible=workers.Visible=shared.Visible=webp.Visible=method.Visible=webQuality.Visible=n==1;
         withBundles.Visible=unity.Visible=quality.Visible=threads.Visible=n==2;
         audioEnabled.Visible=audioQuality.Visible=n==3;
+        deltaWorkers.Visible=deltaDirect.Visible=n==4;
         Invalidate();
     }
     void Place(Control c,int x,int y,int w) {
@@ -168,7 +194,7 @@ internal sealed class SettingsDialog : Form {
         Ink.Fill(g,ink.Paper,new Rectangle(182,22,530,379),18,ink.Line);
         Ink.Write(g,"设置",heading,new Rectangle(37,32,130,33),ink.Text);
         Ink.Star(g,103,49,8,ink.Gold);
-        Ink.Write(g,updateStatus,small,new Rectangle(9,278,164,28),ink.Muted,true);
+        Ink.Write(g,updateStatus,small,new Rectangle(36,300,138,27),ink.Muted);
         Ink.Write(g,tips[page],heading,new Rectangle(217,40,460,36),ink.Text);
         Action<string,int> label=(s,y)=>Ink.Write(g,s,Font,new Rectangle(218,y,200,40),ink.Text);
         Action<string,int> note=(s,y)=>Ink.Write(g,s,small,new Rectangle(218,y,465,24),ink.Muted);
@@ -188,6 +214,13 @@ internal sealed class SettingsDialog : Form {
                  webp.SelectedIndex==1?"无损时质量控制压缩力度，不降低画质。逐像素校验。":
                  "有损仅处理图片、背景和标题等目录。质量越高，细节越多。",306);
             note("级别越高通常越慢。差分图及其基准图不转码。",328);
+        } else if(page==4) {
+            label("差分图片加载线程数",84);
+            note("仅影响从工具启动的 MV / MZ 差分游戏。",137);
+            note("0 关闭并行；2 推荐。线程越多，内存占用可能越高。",161);
+            note("下次启动游戏时生效；旧版加载器可能不支持。",185);
+            note("尝试把差分像素直接交给游戏，省去 PNG 重编码和再解码。",264);
+            note("默认关闭。可能增加内存；若画面异常，关闭后重启游戏。",288);
         } else if(page==3) {
             label("音质 · 可变码率",131);
             int q=audioQuality.SelectedIndex+1;
@@ -204,6 +237,7 @@ internal sealed class SettingsDialog : Form {
             label("Crunch 质量  ·  1–255",161);label("Crunch 线程数  ·  1–16",211);
             foreach(int y in new[]{161,211})Ink.Fill(g,ink.Field,new Rectangle(551,y,127,37),9);
             note("Crunch 仅用于松散资源，会有损重编码纹理。",253);
+            Ink.Write(g,"如遇 CG 图像加载失败，请关闭后尝试",small,new Rectangle(418,287,270,39),ink.Muted);
             note("同时无损重压缩已有 UnityFS 主容器和外部 Bundle。",326);
             note("跟随 LZ4HC / LZMA，不做 Crunch；无法校验的 Bundle 原样保留。",351);
         }

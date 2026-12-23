@@ -5,6 +5,7 @@ using System.Web.Script.Serialization;
 // Keep the paths file beside the launcher. Relative settings follow the portable folder.
 public sealed class StoragePaths {
     internal const string DefaultGame = "game";
+    internal const int DefaultDeltaWorkers = 2, MaxDeltaWorkers = 4;
     public string game { get; set; }
     // Stored with the portable path so a single atomic save commits the whole dialog.
     public string theme { get; set; }
@@ -13,6 +14,8 @@ public sealed class StoragePaths {
     public bool share { get; set; }
     public int level { get; set; }
     public int workers { get; set; }
+    public int deltaWorkers { get; set; }
+    public bool deltaDirect { get; set; }
     public int webp { get; set; }
     public int webpMethod { get; set; }
     public int webpQuality { get; set; }
@@ -25,13 +28,14 @@ public sealed class StoragePaths {
     public StoragePaths() {
         game = DefaultGame; theme = "system";
         updates = doubleClick = share = true;
-        level = 9; workers = 10; webp = 1; webpMethod = 6; webpQuality = 92;
+        level = 9; workers = 10; deltaWorkers = DefaultDeltaWorkers; webp = 1; webpMethod = 6; webpQuality = 92;
         unity = 1; withBundles = true; quality = 255; threads = 6; audioEnabled = false; audioQuality = 7;
     }
     internal void Normalize() {
         if (theme != "light" && theme != "dark") theme = "system";
         if (level != 1 && level != 3 && level != 6 && level != 9) level = 9;
         if (workers < 1 || workers > 16) workers = 10;
+        deltaWorkers = ValidDeltaWorkers(deltaWorkers);
         if (webp < 0 || webp > 2) webp = 1;
         if (webpMethod < 0 || webpMethod > 6) webpMethod = 6;
         if (webpQuality < 0 || webpQuality > 100) webpQuality = 92;
@@ -39,6 +43,9 @@ public sealed class StoragePaths {
         if (audioQuality < 1 || audioQuality > 9) audioQuality = 7;
         if (quality < 1 || quality > 255) quality = 255;
         if (threads < 1 || threads > 16) threads = 6;
+    }
+    internal static int ValidDeltaWorkers(int count) {
+        return count >= 0 && count <= MaxDeltaWorkers ? count : DefaultDeltaWorkers;
     }
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     static string Settings { get { return Path.Combine(Library.Base, "diffcut-paths.json"); } }
@@ -86,7 +93,7 @@ public sealed class StoragePaths {
         try {
             Normalize();
             File.WriteAllText(temp, Json.Serialize(new { game=Portable(Games), theme, updates, doubleClick,
-                level, workers, share, webp, webpMethod, webpQuality, audioEnabled, audioQuality, unity, withBundles, quality, threads }));
+                level, workers, deltaWorkers, deltaDirect, share, webp, webpMethod, webpQuality, audioEnabled, audioQuality, unity, withBundles, quality, threads }));
             if (File.Exists(Settings)) File.Replace(temp, Settings, null);
             else File.Move(temp, Settings);
         } finally { if (File.Exists(temp)) File.Delete(temp); }

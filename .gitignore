@@ -11,6 +11,7 @@
 *.zip
 *.rvf
 *.cgtd
+/app/rpg/cgt-png-native.node
 *.rpgsave
 *.rmmzsave
 __pycache__/

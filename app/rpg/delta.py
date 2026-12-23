@@ -253,6 +253,17 @@ PARAM_FILE='有损压缩参数.json'
 REPO='https://github.com/774417678/Diffcut-Tool'
 DISTRIBUTION='严禁将裁剪后的RPG Maker游戏直接分发，必须使用导出游戏。请勿将有损压缩后的游戏进行分发。'
 DELTA_TAG=b'<script src="js/cgt-delta.js"></script>'
+PNG_ADDON='cgt-png-native.node'
+
+
+def _embed_loader(js):
+    shutil.copytree(HERE/'cgt-png',js/'cgt-png')
+    shutil.copyfile(HERE/'delta-bridge.js',js/'cgt-delta.js')
+    addon=HERE/'cgt-png'/PNG_ADDON
+    if not addon.is_file():addon=HERE/PNG_ADDON
+    if addon.is_file():
+        with (js/PNG_ADDON).open('xb') as output, addon.open('rb') as source:
+            shutil.copyfileobj(source,output)
 
 
 EXTERNAL_MARKER='.diffcut-loader'
@@ -314,7 +325,7 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
     js=web/'js';html=(web/'index.html').read_bytes();body=re.search(br'<body\b[^>]*>',html,re.I)
     if not body or not (js/('rpg_core.js' if engine=='MV' else 'rmmz_core.js')).is_file():raise ValueError('不支持的网页结构')
     if (root/EXTERNAL_MARKER).exists():raise ValueError('请选择未裁剪的原版游戏')
-    if (root/'game.rvf').exists() or any((js/n).exists() for n in ['cgt-index.json','cgt-delta.js','cgt-png','cgt-webp.json','cgt-audio.json']):raise ValueError('请选择原版游戏')
+    if (root/'game.rvf').exists() or any((js/n).exists() for n in ['cgt-index.json','cgt-delta.js','cgt-png',PNG_ADDON,'cgt-webp.json','cgt-audio.json']):raise ValueError('请选择原版游戏')
     # Database may be in a plugin-specific format. Preserve it verbatim.
     directories=[];files=sorted(walk(root,web/'img',directories))
     paths=[p for p in files if (web/'img') in p.parents
@@ -410,7 +421,7 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
         write_notices(stage,engine,webp_meta,audio_meta)
         if members:
             guarded=engine=='MV' and guard_empty_slot(output)
-            target=output/'js';shutil.copytree(HERE/'cgt-png',target/'cgt-png');shutil.copyfile(HERE/'delta-bridge.js',target/'cgt-delta.js')
+            target=output/'js';_embed_loader(target)
             index=dict(version=2,files=members)
             if guarded:index['slot_guard']=hashlib.sha256((output/'js/plugins/BB_CustomSaveWindow.js').read_bytes()).hexdigest()
             (target/'cgt-index.json').write_text(json.dumps(index,ensure_ascii=False,separators=(',',':')),encoding='utf8')
@@ -424,6 +435,11 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
         if scripts:
             (output/'index.html').write_bytes(html[:body.end()]+b'\n'+b'\n'.join(scripts)+b'\n'+html[body.end():])
         total=sum(p.stat().st_size for p in files);after=sum(p.stat().st_size for p in stage.rglob('*') if p.is_file())
+        # The launcher supplies its own copy. Avoid embedding a duplicate if
+        # it would erase the net disk savings of a small compressed game.
+        native=output/'js'/PNG_ADDON
+        if members and after>=total and native.is_file():
+            after-=native.stat().st_size;native.unlink()
         if after>=total:raise ValueError('计入运行组件后无净收益，未生成副本')
         if os.path.lexists(dest):raise FileExistsError(dest)
         stage.rename(dest)
@@ -563,7 +579,7 @@ def _remove_loader(web,index):
             if hashlib.sha256(data).hexdigest()!=index['slot_guard']:raise ValueError('存档插件已修改，无法撤销兼容处理')
             plugin.write_bytes(data.replace(b'if(info && index == 0 && SceneManager._scene.constructor === Scene_Save){',b'if(index == 0 && SceneManager._scene.constructor === Scene_Save){',1))
         (js/'cgt-index.json').unlink();(js/'cgt-delta.js').unlink()
-        shutil.rmtree(js/'cgt-png')
+        shutil.rmtree(js/'cgt-png');(js/PNG_ADDON).unlink(missing_ok=True)
     for name in ('cgt-webp.json','cgt-audio.json'):(js/name).unlink(missing_ok=True)
 
 
@@ -571,17 +587,17 @@ def _switch_loader(stage,web,external,index):
     js=web/'js';loader=js/'cgt-delta.js';png=js/'cgt-png';flag=stage/EXTERNAL_MARKER
     page=web/'index.html';html=translation.read(page,4<<20)
     if flag.exists():
-        if (translation.read(flag,64)!=EXTERNAL_VALUE or index is None or loader.exists() or png.exists()
+        if (translation.read(flag,64)!=EXTERNAL_VALUE or index is None or loader.exists() or png.exists() or (js/PNG_ADDON).exists()
                 or html.count(EXTERNAL_TAG)!=1 or DELTA_TAG in html):
             raise ValueError('DCTool 版的标记、差分索引或加载入口不完整')
         if external:return
-        shutil.copytree(HERE/'cgt-png',png);shutil.copyfile(HERE/'delta-bridge.js',loader)
+        _embed_loader(js)
         page.write_bytes(html.replace(EXTERNAL_TAG,DELTA_TAG));flag.unlink()
     elif external:
         if index is None:raise ValueError('没有图片差分，请直接导出独立运行版')
         if html.count(DELTA_TAG)!=1 or EXTERNAL_TAG in html:raise ValueError('差分加载入口不符合预期')
         if not loader.is_file() or not (png/'png.js').is_file():raise ValueError('差分加载组件不完整')
-        loader.unlink();shutil.rmtree(png)
+        loader.unlink();shutil.rmtree(png);(js/PNG_ADDON).unlink(missing_ok=True)
         page.write_bytes(html.replace(DELTA_TAG,EXTERNAL_TAG));flag.write_bytes(EXTERNAL_VALUE)
 
 

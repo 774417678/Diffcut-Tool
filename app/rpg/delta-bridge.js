@@ -13,7 +13,12 @@ function hash(data) { return crypto.createHash('sha256').update(data).digest(); 
 function dimensions(w,h) {
     check(Number.isInteger(w) && Number.isInteger(h) && w>0 && h>0 && w<=65536 && h<=65536 && w*h*4<=MAX, 'invalid dimensions');
 }
-function decode(base, p, w, h) {
+function clock() { var t=process.hrtime();return t[0]*1000+t[1]/1000000; }
+function timer(profile) {
+    return profile ? function(name,start){var now=clock();if(start!==undefined)profile[name]=(profile[name]||0)+now-start;return now;} : function(){};
+}
+function decode(base, p, w, h, mark) {
+    mark=mark || timer(null);var start=mark();
     dimensions(w,h);
     var size=w*h*4, columns=Math.ceil(w/32), tiles=columns*Math.ceil(h/32);
     check(base.length===size && p.length>=108 && p.length<=MAX+1310720+112, 'invalid lengths');
@@ -21,7 +26,7 @@ function decode(base, p, w, h) {
     function len(i) { check(!p.readUInt32LE(i+4),'oversized length'); return p.readUInt32LE(i); }
     var mode=p[9], body=len(28), packed=len(36);
     check(p.readUInt32LE(12)===w && p.readUInt32LE(16)===h && len(20)===size && packed===p.length-108,'size mismatch');
-    check(hash(base).equals(p.slice(44,76)), 'wrong base SHA-256');
+    check(hash(base).equals(p.slice(44,76)), 'wrong base SHA-256');start=mark('verify',start);
     if (mode===2) {
         check(!body && !packed && p.slice(44,76).equals(p.slice(76,108)), 'invalid identical image');
         return B.from(base);
@@ -30,6 +35,7 @@ function decode(base, p, w, h) {
     var stream=zlib.inflateSync(p.slice(108), {maxOutputLength:body,info:true});
     var raw=stream.engine ? stream.buffer : stream;
     check(raw.length===body && (!stream.engine || stream.engine.bytesWritten===undefined || stream.engine.bytesWritten===packed), 'invalid compressed stream');
+    start=mark('inflate',start);
     var result=B.from(base), i, cursor=0;
     if (mode===0) {
         for (i=0;i<size;i++) result[i]^=raw[i];
@@ -50,7 +56,8 @@ function decode(base, p, w, h) {
         }
         check(cursor===body,'extra tile data');
     }
-    check(hash(result).equals(p.slice(76,108)), 'wrong target SHA-256');
+    start=mark('xor',start);
+    check(hash(result).equals(p.slice(76,108)), 'wrong target SHA-256');mark('verify',start);
     return result;
 }
 function readFile(file) {
@@ -58,12 +65,133 @@ function readFile(file) {
 }
 function json(file) { return JSON.parse(raw.sync.call(fs,file,'utf8').replace(/^\uFEFF/,'')); }
 function encrypted(name) {return /\.(rpgmvp|png_)$/i.test(name);}
-function create(web, pngRoot) {
+function baseId(r){return 'b:'+r.width+'x'+r.height+':'+r.base;}
+function nativeCodec(root){
+    if(process.env.DCTOOL_PNG_NATIVE==='0')return null; // Reproducible comparison with the old path.
+    var home=process.env.DCTOOL_PNG_HOME;
+    root=home && path.isAbsolute(home)?home:root;
+    for(var dir of [root,path.join(root,'cgt-png')]){
+        try {var addon=require(path.join(dir,'cgt-png-native.node'));if(typeof addon.decode==='function' && typeof addon.encode==='function')return addon;}catch(e){}
+    }
+    return null;
+}
+function unpackBase(PNG,r,b,codec,expected,counts){
+    if(b.slice(0,16).equals(header)) b=B.concat([B.from('89504e470d0a1a0a0000000d49484452','hex'),b.slice(32)]);
+    check(b.length>=33 && b.readUInt32BE(16)===r.width && b.readUInt32BE(20)===r.height,'base dimensions');
+    var pos=8;while(pos+12<=b.length){var n=b.readUInt32BE(pos),tag=b.toString('ascii',pos+4,pos+8);pos+=12+n;if(tag==='IEND'){b=b.slice(0,pos);break;}}
+    if(codec && expected){
+        try {
+            var native=codec.decode(b,r.width,r.height);
+            if(B.isBuffer(native) && native.length===r.width*r.height*4 && hash(native).equals(expected)){
+                counts.nativeDecode++;return native;
+            }
+        } catch(e) {}
+        counts.nativeFallback++;
+    }
+    var im=PNG.sync.read(b);check(im.width===r.width && im.height===r.height,'PNG size');return im.data;
+}
+function render(PNG,r,base,delta,mark,codec,counts,pixelsOnly){
+    var pixels=decode(base,delta,r.width,r.height,mark), start=mark(), png;
+    if(pixelsOnly)return pixels;
+    if(codec){
+        try {png=codec.encode(pixels,r.width,r.height);if(!B.isBuffer(png) || png.length<33)png=null;}catch(e){}
+        if(png)counts.nativeEncode++;else counts.nativeFallback++;
+    }
+    if(!png)png=PNG.sync.write({width:r.width,height:r.height,data:pixels},{filterType:0,deflateLevel:1,deflateStrategy:0});
+    mark('pngEncode',start);
+    return r.color?B.concat([png.slice(0,33),B.from(r.color,'base64'),png.slice(33)]):png;
+}
+function timedRead(file,stage,mark){
+    var start=mark();return readFile(file).then(function(b){mark(stage,start);return b;});
+}
+function workerMain(port,options){
+    var PNG=require(options.pngFile).PNG, codec=nativeCodec(options.pngRoot), bases=new Map(), used=0;
+    port.on('message',function(job){
+        var r=job.record, counts={nativeDecode:0,nativeEncode:0,nativeFallback:0};
+        var stages=options.profile?{}:null, mark=timer(stages), id=baseId(r), cached=bases.get(id);
+        if(cached){bases.delete(id);bases.set(id,cached);}
+        var delta=timedRead(path.join(options.web,r.name+options.suffix),'deltaRead',mark);
+        var base=cached ? Promise.resolve(cached) : Promise.all([timedRead(path.join(options.web,r.base),'baseRead',mark),delta]).then(function(pair){
+            var start=mark(), b=unpackBase(PNG,r,pair[0],codec,pair[1].subarray(44,76),counts);mark('basePng',start);
+            if(b.length<=options.budget){
+                while(used+b.length>options.budget){var oldest=bases.keys().next().value;used-=bases.get(oldest).length;bases.delete(oldest);}
+                bases.set(id,b);used+=b.length;
+            }
+            return b;
+        });
+        Promise.all([base,delta]).then(function(pair){
+            var png=render(PNG,r,pair[0],pair[1],mark,codec,counts,job.pixels);
+            // Transfer a dedicated buffer, not a view into a Node Buffer pool.
+            var out=new Uint8Array(png.length);out.set(png);
+            port.postMessage({png:out.buffer,stages:stages,baseHit:!!cached,counts:counts},[out.buffer]);
+        }).catch(function(e){port.postMessage({error:e.message,code:e.code});});
+    });
+}
+var workerThreads;
+try { workerThreads=require('worker_threads'); } catch(e) {} // Older NW.js: keep the original bridge.
+function workerPool(file,options,stats){
+    var env=process.env.DCTOOL_DELTA_WORKERS, limit=/^[0-4]$/.test(env || '')?Number(env):2;
+    if(!workerThreads || !workerThreads.Worker || !file || !limit)return null;
+    var lanes=[], queue=[], disabled=false, idle;
+    options.budget=Math.floor(MAX/limit);
+    function unavailable(){var e=new Error('CGT: worker unavailable');e.workerUnavailable=true;return e;}
+    function stop(){
+        clearTimeout(idle);
+        var old=lanes;lanes=[];stats.workers=0;
+        old.forEach(function(l){l.closed=true;if(l.job)l.job.reject(unavailable());l.worker.terminate();});
+    }
+    function close(){disabled=true;stop();while(queue.length)queue.shift().reject(unavailable());}
+    function spawn(){
+        var w=new workerThreads.Worker(file,{workerData:options}), l={worker:w,job:null,last:null,closed:false};
+        function failed(){if(!l.closed)close();}
+        w.on('error',failed);w.on('messageerror',failed);w.on('exit',failed);
+        w.on('message',function(m){
+            if(l.closed || !l.job)return;
+            var job=l.job;l.job=null;w.unref();
+            if(m.error){var e=new Error(m.error);if(m.code)e.code=m.code;job.reject(e);}
+            else job.resolve(m);
+            pump();
+        });
+        lanes.push(l);stats.workers=lanes.length;stats.peakWorkers=Math.max(stats.peakWorkers,lanes.length);return l;
+    }
+    function pump(){
+        if(disabled)return;
+        clearTimeout(idle);
+        while(queue.length){
+            var job=queue[0], id=baseId(job.record);
+            var lane=lanes.find(function(l){return l.last===id;});
+            if(lane && lane.job){
+                // Prefer shared bases, but allow unrelated queued jobs to use other lanes.
+                var i=queue.findIndex(function(j){return !lanes.some(function(l){return l.job && l.last===baseId(j.record);});});
+                if(i<0)return;
+                job=queue[i];id=baseId(job.record);lane=lanes.find(function(l){return !l.job && l.last===id;});
+            }
+            lane=lane || lanes.find(function(l){return !l.job;});
+            if(!lane && lanes.length>=limit)return;
+            try {
+                lane=lane || spawn();queue.splice(queue.indexOf(job),1);
+                lane.last=id;lane.job=job;lane.worker.ref();lane.worker.postMessage({record:job.record,pixels:job.pixels});
+            } catch(e){close();return;}
+        }
+        if(!lanes.some(function(l){return l.job;})){
+            idle=setTimeout(stop,30000);if(idle.unref)idle.unref();
+        }
+    }
+    return {close:close,run:function(record,pixels){return new Promise(function(resolve,reject){
+        if(disabled)return reject(unavailable());
+        queue.push({record:record,pixels:pixels,resolve:resolve,reject:reject});pump();
+    });}};
+}
+function create(web, pngRoot, workerFile) {
     web=path.resolve(web);
-    var PNG=require(path.join(pngRoot || path.join(web,'js'),'cgt-png/png.js')).PNG;
+    pngRoot=pngRoot || path.join(web,'js');
+    var pngFile=path.join(pngRoot,'cgt-png/png.js');
+    var PNG=require(pngFile).PNG, codec=nativeCodec(pngRoot);
     var index=json(path.join(web,'js/cgt-index.json')), entries=new Map(), key;
     var hits=Object.create(null), errors=[], cache=new Map(), pending=new Map(), used=0;
-    var stats={decoded:0,baseReads:0,cacheHits:0,bytes:0};
+    var stats={decoded:0,baseReads:0,cacheHits:0,bytes:0,workers:0,peakWorkers:0,workerFallbacks:0,nativeDecode:0,nativeEncode:0,nativeFallback:0};
+    if(process.env.DCTOOL_DELTA_PROFILE==='1')stats.stageMs={};
+    var mark=timer(stats.stageMs), pool;
     function validate(name) {
         check(typeof name==='string' && /^img\//i.test(name) && !/[\\:\x00]/.test(name) && !name.split('/').some(function(p){return !p || /[ .]$/.test(p);}), 'bad asset path');
     }
@@ -74,6 +202,7 @@ function create(web, pngRoot) {
         var id=r.name.toLowerCase();check(!entries.has(id),'duplicate image');entries.set(id,r);
     });
     entries.forEach(function(r){check(!entries.has(r.base.toLowerCase()),'chained delta');});
+    pool=workerPool(workerFile,{cgtDeltaWorker:1,web:web,pngFile:pngFile,pngRoot:pngRoot,suffix:deltaSuffix,profile:!!stats.stageMs},stats);
     function crypt(data) {
         if (!key) {
             var text=json(path.join(web,'data/System.json')).encryptionKey;
@@ -101,17 +230,11 @@ function create(web, pngRoot) {
         },function(e){pending.delete(id);throw e;});
         pending.set(id,promise);return promise;
     }
-    function baseId(r){return 'b:'+r.width+'x'+r.height+':'+r.base;}
-    function unpackBase(r,b){
-        if(b.slice(0,16).equals(header)) b=B.concat([B.from('89504e470d0a1a0a0000000d49484452','hex'),b.slice(32)]);
-        check(b.length>=33 && b.readUInt32BE(16)===r.width && b.readUInt32BE(20)===r.height,'base dimensions');
-        var pos=8;while(pos+12<=b.length){var n=b.readUInt32BE(pos),tag=b.toString('ascii',pos+4,pos+8);pos+=12+n;if(tag==='IEND'){b=b.slice(0,pos);break;}}
-        var im=PNG.sync.read(b);check(im.width===r.width && im.height===r.height,'PNG size');return im.data;
-    }
-    function loadBase(r) {
+    function readBase(r,b,delta){var start=mark(), data=unpackBase(PNG,r,b,codec,delta.subarray(44,76),stats);mark('basePng',start);return data;}
+    function loadBase(r,delta) {
         return memo(baseId(r),function(){
             stats.baseReads++;
-            return readFile(path.join(web,r.base)).then(function(b){return unpackBase(r,b);});
+            return Promise.all([timedRead(path.join(web,r.base),'baseRead',mark),delta]).then(function(b){return readBase(r,b[0],b[1]);});
         });
     }
     var queue=[],running=0;
@@ -123,19 +246,32 @@ function create(web, pngRoot) {
             queue.push(function(){Promise.resolve().then(fn).then(resolve,reject).then(function(){running--;pump();});});pump();
         });
     }
-    function render(r,base,delta){
-        var pixels=decode(base,delta,r.width,r.height);stats.decoded++;
-        var png=PNG.sync.write({width:r.width,height:r.height,data:pixels},{filterType:0,deflateLevel:1,deflateStrategy:0});
-        return r.color?B.concat([png.slice(0,33),B.from(r.color,'base64'),png.slice(33)]):png;
+    function renderLocal(r,base,delta,pixels){var png=render(PNG,r,base,delta,mark,codec,stats,pixels);stats.decoded++;return png;}
+    function readLocal(r,pixels){
+        return schedule(function(){
+            var delta=timedRead(path.join(web,r.name+deltaSuffix),'deltaRead',mark);
+            return Promise.all([loadBase(r,delta),delta]).then(function(pair){
+                return renderLocal(r,pair[0],pair[1],pixels);
+            });
+        });
     }
-    function read(name) {
+    function read(name,pixels) {
         var r=entries.get(String(name).toLowerCase());
         if(!r)return Promise.reject(new Error('CGT: unindexed image '+name));
-        return memo('d:'+r.name,function(){return schedule(function(){
-            return Promise.all([loadBase(r),readFile(path.join(web,r.name+deltaSuffix))]).then(function(pair){
-                return render(r,pair[0],pair[1]);
+        function work(){
+            if(!pool)return readLocal(r,pixels);
+            return pool.run(r,pixels).then(function(m){
+                stats.decoded++;if(m.baseHit)stats.cacheHits++;else stats.baseReads++;
+                if(m.stages)Object.keys(m.stages).forEach(function(k){stats.stageMs[k]=(stats.stageMs[k]||0)+m.stages[k];});
+                Object.keys(m.counts).forEach(function(k){stats[k]+=m.counts[k];});
+                return B.from(m.png);
+            },function(e){
+                if(!e.workerUnavailable)throw e;
+                stats.workerFallbacks++;pool=null;return readLocal(r,pixels);
             });
-        });}).then(function(b){hits[r.name]=(hits[r.name]||0)+1;return b;},function(e){
+        }
+        // RGBA is consumed once by the renderer; do not keep a second decoded cache.
+        return (pixels?work():memo('d:'+r.name,work)).then(function(b){hits[r.name]=(hits[r.name]||0)+1;return b;},function(e){
             if(errors.length>=100)errors.shift();errors.push(r.name+': '+e.message);throw e;
         });
     }
@@ -154,17 +290,19 @@ function create(web, pngRoot) {
         var id='d:'+r.name,base=baseId(r),png=cache.get(id);
         if(png)stats.cacheHits++;
         else {
+            var tick=mark(), delta=raw.sync.call(fs,path.join(web,r.name+deltaSuffix));mark('deltaRead',tick);
             var pixels=cache.get(base);
             if(!pixels){
-                stats.baseReads++;
-                pixels=unpackBase(r,raw.sync.call(fs,path.join(web,r.base)));remember(base,pixels);
+                stats.baseReads++;var start=mark(), data=raw.sync.call(fs,path.join(web,r.base));mark('baseRead',start);
+                pixels=readBase(r,data,delta);remember(base,pixels);
             }
-            png=render(r,pixels,raw.sync.call(fs,path.join(web,r.name+deltaSuffix)));remember(id,png);
+            png=renderLocal(r,pixels,delta);remember(id,png);
         }
         hits[r.name]=(hits[r.name]||0)+1;
         return wrap(r.name,png);
     }
-    return {web:web,version:index.version,wireSync:wireSync,read:read,wire:wire,hits:hits,errors:errors,stats:stats,find:function(n){return entries.get(n.toLowerCase());}};
+    function close(){if(pool){var current=pool;pool=null;current.close();}}
+    return {web:web,version:index.version,wireSync:wireSync,read:function(n){return read(n,false);},readPixels:function(n){return read(n,true);},wire:wire,hits:hits,errors:errors,stats:stats,close:close,find:function(n){return entries.get(n.toLowerCase());}};
 }
 // v2 already preserves exists/stat/listing on disk. Adapt only whole-file reads of indexed paths.
 function installFiles(api){
@@ -259,14 +397,79 @@ function install(win,api) {
     }
     win.CgtDelta=api;return api;
 }
-function attach(win, pngRoot) {
+// MV 1.6 Bitmap already lazily copies _image when a writable canvas is requested.
+// Keep just the immutable source initially so bltImage does not read modified pixels.
+function installDirect(win,api){
+    if(process.env.DCTOOL_DELTA_DIRECT!=='1')return;
+    function setup(){
+        var Bitmap=win.Bitmap, Utils=win.Utils, decrypter=win.Decrypter;
+        if(!Bitmap || !Utils || Utils.RPGMAKER_NAME!=='MV' || !/^1\.6\./.test(Utils.RPGMAKER_VERSION) || !decrypter || !win.ImageData)return;
+        var p=Bitmap.prototype, request=p._requestImage, decodeImage=p.decode, clear=p._clearImgInstance;
+        if(typeof request!=='function' || typeof decodeImage!=='function' || typeof clear!=='function' || typeof p._createCanvas!=='function' || typeof p._createBaseTexture!=='function' || typeof p._callLoadListeners!=='function')return;
+        var count=win.CgtDirect={success:0,profileFallback:0,unexpectedFallback:0};
+        var root=new win.URL('.',win.location.href).href;
+        function locate(url){
+            try {
+                var u=new win.URL(url,root);
+                if(u.search || u.hash || u.href.slice(0,root.length)!==root)return;
+                var n=decodeURIComponent(u.href.slice(root.length));
+                return api.find(n) || (decrypter.hasEncryptedImages && !decrypter.checkImgIgnore(url) && api.find(n.replace(/\.png$/i,'.rpgmvp')));
+            } catch(e) {}
+        }
+        function eligible(r){
+            if(!r.color)return true;
+            var b=B.from(r.color,'base64');
+            return b.length===13 && b.readUInt32BE(0)===1 && b.toString('ascii',4,8)==='sRGB' && b[8]<=3;
+        }
+        function isSource(image){return image instanceof win.HTMLCanvasElement && image._cgtSource===true;}
+        p._clearImgInstance=function(){
+            if(!isSource(this._image))return clear.apply(this,arguments);
+            this._image=null;this._errorListener=this._loadListener=null;
+        };
+        p.decode=function(){
+            if(this._cgtPixelToken){this._decodeAfterRequest=true;return;}
+            return decodeImage.apply(this,arguments);
+        };
+        p._requestImage=function(url){
+            this._cgtPixelToken=null;
+            var b=this,r=b._decodeAfterRequest && locate(url);
+            if(!r)return request.apply(b,arguments);
+            if(!eligible(r)){count.profileFallback++;return request.apply(b,arguments);}
+            // A reused Bitmap can already have a texture or writable surface; defer to MV.
+            if(b.__canvas || b.__baseTexture || b._image)return request.apply(b,arguments);
+            var token={};b._cgtPixelToken=token;b._url=url;b._loadingState='requesting';
+            function fallback(){
+                if(b._cgtPixelToken!==token)return;
+                count.unexpectedFallback++;b._cgtPixelToken=null;request.call(b,url);
+            }
+            api.readPixels(r.name).then(function(data){
+                if(b._cgtPixelToken!==token)return;
+                try {
+                    var source=win.document.createElement('canvas');source.width=r.width;source.height=r.height;
+                    var pixels=new Uint8ClampedArray(data.buffer,data.byteOffset,data.byteLength);
+                    source.getContext('2d').putImageData(new win.ImageData(pixels,r.width,r.height),0,0);
+                    source._cgtSource=true;b._image=source;
+                    // Leave __canvas and __baseTexture to the original MV lazy getters.
+                } catch(e){fallback();return;}
+                count.success++;b._cgtPixelToken=null;b._loadingState='loaded';b._callLoadListeners();
+            },fallback);
+        };
+    }
+    // Game plugins may replace Bitmap._requestImage during startup.
+    win.addEventListener('load',setup,true);
+}
+function attach(win, pngRoot, workerFile) {
     var dir=decodeURIComponent(win.location.pathname.replace(/^\/(?=[A-Za-z]:)/,''));
     var appRoot=process.env.DIFFCUT_NW_ROOT || path.dirname(process.execPath);
     var web=win.location.protocol==='file:' ? path.dirname(dir) : path.join(appRoot,/^\/?www\//i.test(dir)?'www':'');
-    return install(win,create(web,pngRoot));
+    var api=install(win,create(web,pngRoot,workerFile || path.join(web,'js/cgt-delta.js')));
+    installDirect(win,api);
+    win.addEventListener('pagehide',api.close,{once:true});return api;
 }
-if(typeof module!=='undefined' && module.exports && typeof __filename==='string' && path.basename(__filename)==='delta-bridge.js') {
-    module.exports={decode:decode,create:create,install:install,attach:function(win){return attach(win,__dirname);}};
+if(workerThreads && !workerThreads.isMainThread && workerThreads.workerData && workerThreads.workerData.cgtDeltaWorker===1) {
+    workerMain(workerThreads.parentPort,workerThreads.workerData);
+} else if(typeof module!=='undefined' && module.exports && typeof __filename==='string' && path.basename(__filename)==='delta-bridge.js') {
+    module.exports={decode:decode,create:function(web,pngRoot){return create(web,pngRoot,__filename);},install:install,attach:function(win){return attach(win,__dirname,__filename);}};
 } else if(typeof window!=='undefined' && window.document) attach(window);
 else if(typeof module!=='undefined')module.exports={decode:decode,create:create,install:install};
 })();

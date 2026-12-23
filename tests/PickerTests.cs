@@ -56,8 +56,19 @@ class PickerTests {
         Check(!File.Exists(Path.Combine(Library.Base,"diffcut-paths.json")),"requires a clean test directory");
         var defaults = new StoragePaths();
         Check(defaults.level==9 && defaults.workers==10 && defaults.share && defaults.webp==1 && defaults.webpMethod==6 && defaults.webpQuality==92 && !defaults.audioEnabled && defaults.audioQuality==7 && defaults.unity==1 && defaults.withBundles && defaults.quality==255 && defaults.threads==6,"default compression profile");
+        var settings=Path.Combine(Library.Base,"diffcut-paths.json");
+        File.WriteAllText(settings,"{\"game\":\"game\"}");
+        Check(StoragePaths.Load().deltaWorkers==2 && !StoragePaths.Load().deltaDirect,"legacy performance settings default to two workers and no RGBA direct");
+        foreach(var count in new[]{-1,0,1,2,3,4,5}) {
+            File.WriteAllText(settings,"{\"deltaWorkers\":"+count+"}");
+            var current=StoragePaths.Load();
+            Check(current.deltaWorkers==(count<0||count>4?2:count),"worker count normalization");
+            current.Save();
+            Check(StoragePaths.Load().deltaWorkers==current.deltaWorkers,"worker count round trip");
+        }
         new StoragePaths {updates=false,withBundles=false}.Save();
         Check(!StoragePaths.Load().withBundles,"explicitly disabled Bundle remains disabled");
+        TestWorkerLaunchInfo();
         new StoragePaths {updates=false}.Save();
         using(var f=new Library()) {
             f.Show();await Task.Delay(160);
@@ -69,7 +80,7 @@ class PickerTests {
                 } catch(Exception err){ check.SetException(err);d.Close(); }
             }));
             Button(f,"设置").PerformClick();await check.Task;
-            var saved=StoragePaths.Load();Check(saved.withBundles && saved.unity==3 && saved.level==9 && saved.theme=="dark" && saved.webp==2 && saved.webpMethod==0 && saved.webpQuality==97 && !saved.audioEnabled && saved.audioQuality==2,"saved values");
+            var saved=StoragePaths.Load();Check(saved.withBundles && saved.unity==3 && saved.level==9 && saved.theme=="dark" && saved.webp==2 && saved.webpMethod==0 && saved.webpQuality==97 && !saved.audioEnabled && saved.audioQuality==2 && saved.deltaWorkers==0 && saved.deltaDirect,"saved values");
             foreach(var name in new[]{"Unity","MV"}) {
                 Console.WriteLine("Queue: "+name);
                 var root=Path.Combine(Library.Base,"fixtures",name);
@@ -89,14 +100,49 @@ class PickerTests {
         using(var f=new Library()) {
             f.Show();await Task.Delay(160);
             await ChangeLibrary(f,newLibrary,false);
-            Check(StoragePaths.Load().Games==newLibrary && Library.GameFolder==newLibrary,"custom library saved and activated");
-            Check(f.Controls.OfType<ListBox>().Any(b=>b.Items.OfType<Game>().Any(g=>g.Root==Path.Combine(newLibrary,"Test Game"))),"custom library refreshed");
+            Check(StoragePaths.Load().Games==Path.GetFullPath(newLibrary) && Library.GameFolder==Path.GetFullPath(newLibrary),"custom library saved and activated");
+            Check(f.Controls.OfType<ListBox>().Any(b=>b.Items.OfType<Game>().Any(g=>g.Root==Path.GetFullPath(Path.Combine(newLibrary,"Test Game")))),"custom library refreshed");
             await ChangeLibrary(f,newLibrary,true);
             Check(StoragePaths.Load().game==StoragePaths.DefaultGame && Library.GameFolder==new StoragePaths().Games,"portable default restored");
             Check(File.Exists(Path.Combine(newLibrary,"Test Game","Game.exe")),"switch must not move games");
             f.Close();
         }
         Console.WriteLine("Validated popup interactions: "+clicks+"; library path switch and reset");
+    }
+    static void TestWorkerLaunchInfo() {
+        const string env="DCTOOL_DELTA_WORKERS", direct="DCTOOL_DELTA_DIRECT", key="nwjs-v0.82.0-win-x64";
+        var previous=Environment.GetEnvironmentVariable(env);
+        var previousDirect=Environment.GetEnvironmentVariable(direct);
+        try {
+            Environment.SetEnvironmentVariable(env,null);
+            Environment.SetEnvironmentVariable(direct,"1");
+            foreach(var engine in new[]{"MV","MZ"}) {
+                var root=Path.Combine(Library.Base,"fixtures","launch-"+engine);
+                var js=Path.Combine(root,engine=="MV"?"www/js":"js");Directory.CreateDirectory(js);
+                File.WriteAllText(Path.Combine(js,engine=="MV"?"rpg_core.js":"rmmz_core.js"),"");
+                var exe=Path.Combine(root,"Game.exe");File.WriteAllText(exe,"");
+                var original=Game.Read(exe).LaunchInfo(null,0,true);
+                Check(!original.EnvironmentVariables.ContainsKey(env) && !original.EnvironmentVariables.ContainsKey(direct),"original strips inherited RGBA direct and does not receive worker count");
+                File.WriteAllText(Path.Combine(js,"cgt-index.json"),"{}");
+                File.WriteAllText(Path.Combine(js,"cgt-delta.js"),"");
+                var embedded=Game.Read(exe);
+                Check(embedded.LaunchInfo(null,0,true).EnvironmentVariables[env]=="0","embedded loader receives explicit zero");
+                Check(embedded.LaunchInfo(null,0,true).EnvironmentVariables[direct]==(engine=="MV"?"1":null),"embedded loader enables RGBA direct only for MV");
+                Check(!embedded.LaunchInfo(null,2).EnvironmentVariables.ContainsKey(direct),"off overrides inherited RGBA direct");
+                File.WriteAllText(Path.Combine(root,"package.json"),"{}");
+                var marker=Path.Combine(root,Game.Marker);File.WriteAllText(marker,key);
+                var shared=Game.Read(marker).LaunchInfo(key,4,true);
+                Check(shared.EnvironmentVariables[direct]==(engine=="MV"?"1":null),"shared NW.js enables RGBA direct only for MV");
+                Check(shared.EnvironmentVariables[env]=="4" && Path.GetFullPath(shared.EnvironmentVariables["DIFFCUT_NW_ROOT"])==Path.GetFullPath(root),"shared NW.js gets delta worker setting");
+                File.Delete(Path.Combine(js,"cgt-delta.js"));
+                File.WriteAllText(Path.Combine(root,".diffcut-loader"),"");
+                var home=Path.Combine(Library.Base,"rpg");Directory.CreateDirectory(Path.Combine(home,"cgt-png"));
+                File.WriteAllText(Path.Combine(home,"delta-bridge.js"),"");File.WriteAllText(Path.Combine(home,"cgt-png/png.js"),"");
+                var external=Game.Read(exe).LaunchInfo(null,3,true);
+                Check(external.EnvironmentVariables[direct]==(engine=="MV"?"1":null),"external bridge enables RGBA direct only for MV");
+                Check(external.EnvironmentVariables[env]=="3" && external.EnvironmentVariables["DIFFCUT_RPG_HOME"]==home,"external bridge receives delta worker setting");
+            }
+        } finally {Environment.SetEnvironmentVariable(env,previous);Environment.SetEnvironmentVariable(direct,previousDirect);}
     }
     static async Task ChangeLibrary(Library f,string custom,bool reset) {
         var check=new TaskCompletionSource<bool>();
@@ -117,6 +163,15 @@ class PickerTests {
     }
     static async Task TestSettings(SettingsDialog d) {
             await Task.Delay(60);
+            var group=Button(d,"压缩参数");var launch=Button(d,"启动器");var perf=Button(d,"性能");
+            var children=new[]{Button(d,"RPG Maker"),Button(d,"Unity"),Button(d,"RPG 音频")};
+            int compact=perf.Top;
+            Check(children.All(b=>!b.Visible) && group.Font.Equals(launch.Font) && group.Font.Equals(perf.Font),"compression starts collapsed with top-level font");
+            group.PerformClick();
+            Check(children.All(b=>b.Visible && b.Top>=group.Bottom) && perf.Top>compact,"compression expands only on click");
+            children[1].PerformClick();group.PerformClick();
+            Check(children.All(b=>!b.Visible) && perf.Top==compact && Current(d)==d.Controls.OfType<Pick>().Single(x=>x.Visible),"compression collapses cleanly");
+            group.PerformClick();
             foreach(var page in new[]{"RPG Maker","Unity","启动器"}) {
                 Console.WriteLine("Clicking: "+page);Button(d,page).PerformClick();
                 var p=d.Controls.OfType<Pick>().Single(x=>x.Visible && x.Name!="WebP");
@@ -142,6 +197,10 @@ class PickerTests {
                 }
                 await Choose(p,-1);
             }
+            var launcher=Button(d,"启动器");var performance=Button(d,"性能");
+            var compression=new[]{Button(d,"RPG Maker"),Button(d,"Unity"),Button(d,"RPG 音频")};
+            Check(compression.All(b=>b.Left>launcher.Left && b.Top>=launcher.Bottom && b.Bottom<=performance.Top),"compression tabs form an indented group");
+            Check(compression.Zip(compression.Skip(1),(a,b)=>a.Bottom<=b.Top).All(x=>x),"compression tabs do not overlap");
             Button(d,"RPG 音频").PerformClick();
             var enabled=(CheckBox)d.Controls["AudioEnabled"];var audio=Current(d);
             Check(!enabled.Checked && !audio.Enabled && audio.SelectedIndex==6 && audio.Text.StartsWith("Q7"),"audio default off, Q7");
@@ -150,6 +209,15 @@ class PickerTests {
             enabled.Checked=false;Check(!audio.Enabled,"audio disabled");
             Button(d,"重置此页").PerformClick();Check(!enabled.Checked && !audio.Enabled && audio.SelectedIndex==6,"audio reset");
             enabled.Checked=true;await Choose(audio,1);enabled.Checked=false;
+            var count=(Pick)d.Controls["DeltaWorkers"];
+            var direct=(CheckBox)d.Controls["DeltaDirect"];
+            Check(!count.Visible && !direct.Visible,"performance settings hidden on other pages");
+            Button(d,"性能").PerformClick();
+            Check(Current(d)==count && count.SelectedIndex==2 && direct.Visible && !direct.Checked,"default performance settings shown");
+            for(int i=0;i<=4;i++)await Choose(count,i);
+            direct.Checked=true;
+            Button(d,"重置此页").PerformClick();Check(count.SelectedIndex==2 && !direct.Checked,"performance options reset");
+            await Choose(count,0);direct.Checked=true;
             Button(d,"保存设置").PerformClick();
     }
     [STAThread] static void Main() {

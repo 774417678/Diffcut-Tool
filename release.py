@@ -32,7 +32,7 @@ with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=5) as bun
             assert file.suffix.lower() not in {'.rvf', '.cgtd', '.rgssad', '.rgss3a', '.rmmzsave'}
             bundle.write(file, prefix + relative.as_posix())
 with zipfile.ZipFile(archive) as bundle:
-    if bundle.testzip() or any(Path(n).name.lower() in {'nw.exe', 'nw.dll', 'node.dll', '.diffcut-nw.json', 'diffcut-paths.json'} for n in bundle.namelist()):
+    if prefix + 'rpg/cgt-png/cgt-png-native.node' not in bundle.namelist() or bundle.testzip() or any(Path(n).name.lower() in {'nw.exe', 'nw.dll', 'node.dll', '.diffcut-nw.json', 'diffcut-paths.json'} for n in bundle.namelist()):
         raise ValueError('Invalid or non-portable release archive')
     sha = hashlib.sha256(archive.read_bytes()).hexdigest()
     with archive.with_suffix('.zip.sha256').open('x', encoding='ascii', newline='\n') as checksum:
