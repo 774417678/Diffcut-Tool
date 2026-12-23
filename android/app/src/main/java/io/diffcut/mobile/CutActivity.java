@@ -2,18 +2,16 @@ package io.diffcut.mobile;
 
 import android.app.*;
 import android.content.*;
-import android.content.pm.PackageManager;
 import android.graphics.*;
 import android.net.Uri;
 import android.os.*;
-import android.provider.DocumentsContract;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
 
-/** Invoked explicitly for result by the same-signer player. No launcher, network or all-files permission. */
+/** In-app cutter, reached only from the library. No separate install or permission prompt. */
 public final class CutActivity extends Activity {
-    private String source;
+    private String source,gameDir;
     private Uri tree;
     private Button start,back;
     private TextView status;
@@ -29,20 +27,23 @@ public final class CutActivity extends Activity {
         TextView v=new TextView(this);v.setText(text);v.setTextSize(size);v.setTextColor(color);
         v.setPadding(0,dp(4),0,dp(6));box.addView(v);return v;
     }
+    private String version() {
+        try {return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
+        catch(android.content.pm.PackageManager.NameNotFoundException e) {return "";}
+    }
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         source=getIntent().getStringExtra("source");
-        if(!"io.diffcut.mobile".equals(getCallingPackage()) || source==null ||
-           getPackageManager().checkSignatures(getPackageName(),getCallingPackage())!=PackageManager.SIGNATURE_MATCH) {finish();return;}
-        for(UriPermission grant:getContentResolver().getPersistedUriPermissions()) {
-            if(grant.isWritePermission() && grant.isReadPermission())tree=grant.getUri();
-        }
+        gameDir=getIntent().getStringExtra("dir");
+        String granted=getIntent().getStringExtra("tree");
+        tree=granted==null?null:Uri.parse(granted);
+        if(source==null || gameDir==null || tree==null) {finish();return;}
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(0xfff6f5fc);
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setGravity(Gravity.CENTER_VERTICAL);
         box.setPadding(dp(28),dp(14),dp(28),dp(14));scroll.addView(box);setContentView(scroll);
-        label(box,"DIFFCUT     /     RPG CUT   1.1.1",12,0xff704ab0);
+        label(box,"DIFFCUT     /     RPG CUT    "+version(),12,0xff704ab0);
         label(box,"本地裁剪   ·   "+source,22,0xff27203b).setTypeface(Typeface.DEFAULT_BOLD);
-        TextView destination=label(box,"新副本：game / "+source+"-Delta\n原版不变，存档与按键按目录隔离。请预留一份副本的空间，完成前保持此页面打开。",15,0xff645878);
+        TextView destination=label(box,"新副本：游戏库 / "+source+"-Delta\n原版不变，存档与按键按目录隔离。请预留一份副本的空间，完成前保持此页面打开。",15,0xff645878);
         HorizontalScrollView optionScroll=new HorizontalScrollView(this);box.addView(optionScroll);
         LinearLayout options=new LinearLayout(this);optionScroll.addView(options);options.setGravity(Gravity.CENTER_VERTICAL);
         label(options,"工作线程",15,0xff27203b);threads=new Spinner(this);
@@ -60,30 +61,15 @@ public final class CutActivity extends Activity {
         alternate.setOnCheckedChangeListener((v,on)->destination.setText(on?initial.replace("-Delta\n","-Delta-Android\n"):initial));
         label(box,"跳过已识别的 Windows 运行组件；图片逐像素校验，可能移除图片文字注释。音频和数据库不变。强制读取 PNG 的插件可能不兼容。",13,0xff746d84);
         bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);box.addView(bar,-1,dp(14));
-        status=label(box,tree==null?"首次使用请授权内部存储的 DiffcutTool/game。":"已授权 · 全程离线处理",15,0xff704ab0);
+        status=label(box,"已授权 · 全程离线处理",15,0xff704ab0);
         LinearLayout actions=new LinearLayout(this);box.addView(actions);
         back=new Button(this);back.setText("返回游戏库");back.setOnClickListener(v->onBackPressed());actions.addView(back);
-        start=new Button(this);start.setText(tree==null?"授权并裁剪":"创建副本");start.setTextColor(Color.WHITE);start.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff704ab0));
+        start=new Button(this);start.setText("创建副本");start.setTextColor(Color.WHITE);start.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff704ab0));
         start.setOnClickListener(v->confirm());actions.addView(start,new LinearLayout.LayoutParams(0,-2,1));
     }
     private void confirm() {
         new AlertDialog.Builder(this).setTitle("创建独立副本？").setMessage("严禁直接分发裁剪后的 RPG Maker 游戏。此副本仅供 Diffcut Tool 安卓端本机运行，不是 Windows 独立导出。\n\n不会替换原版或覆盖同名目录。")
-            .setNegativeButton("取消",null).setPositiveButton("确认裁剪",(d,i)->{
-                if(tree==null)startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                    .putExtra(DocumentsContract.EXTRA_INITIAL_URI,DocumentsContract.buildDocumentUri(CutJob.AUTH,CutJob.GAME))
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),7);
-                else begin();
-            }).show();
-    }
-    @Override protected void onActivityResult(int request,int result,Intent data) {
-        super.onActivityResult(request,result,data);
-        if(request!=7||result!=RESULT_OK||data==null||data.getData()==null)return;
-        Uri chosen=data.getData();
-        try {
-            new CutJob(getContentResolver(),chosen,source,9,false,CutPool.DEFAULT,false,this::progress);
-            getContentResolver().takePersistableUriPermission(chosen,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            tree=chosen;begin();
-        } catch(Exception e) {status.setText("授权失败，请选内部存储的 DiffcutTool/game 并允许写入。");}
+            .setNegativeButton("取消",null).setPositiveButton("确认裁剪",(d,i)->begin()).show();
     }
     private void progress(String text,int n,int total) {
         long now=SystemClock.uptimeMillis();if(n!=total && n>1 && now-last<150)return;last=now;
@@ -106,7 +92,7 @@ public final class CutActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         worker=new Thread(()->{
             try {
-                String result=new CutJob(getContentResolver(),tree,source,strength,convert,parallel,other,this::progress).run();
+                String result=new CutJob(getContentResolver(),tree,gameDir,source,strength,convert,parallel,other,this::progress).run();
                 runOnUiThread(()->done(result,true));
             } catch(Exception | OutOfMemoryError | LinkageError e) {
                 android.util.Log.w("DiffcutCut","任务停止",e);

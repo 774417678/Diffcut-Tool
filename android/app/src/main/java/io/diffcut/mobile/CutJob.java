@@ -15,11 +15,10 @@ import org.json.*;
 
 /** All write destinations are descendants of the newly allocated, unpublished stage. */
 final class CutJob {
-    static final String AUTH="com.android.externalstorage.documents", GAME="primary:DiffcutTool/game";
     private static final String DIR=Document.MIME_TYPE_DIR;
     private final ContentResolver cr;
     private final Uri tree;
-    private final String source,output;
+    private final String gameDir,source,output;
     private String stage,web="";
     private byte[] key;
     private final int level,threads,limit=(int)Math.min(DeltaCodec.MAX,Runtime.getRuntime().maxMemory()/20);
@@ -44,12 +43,13 @@ final class CutJob {
     private final Map<String,Ref> anchors=new HashMap<>();
     private static final AtomicBoolean active=new AtomicBoolean();
     interface Progress { void show(String action,int n,int total); }
-    CutJob(ContentResolver cr,Uri tree,String name,int level,boolean webp,int threads,boolean alternate,Progress progress) throws IOException {
-        this.cr=cr;this.tree=tree;this.level=level;this.threads=threads;this.webp=webp;this.progress=progress;
+    CutJob(ContentResolver cr,Uri tree,String gameDir,String name,int level,boolean webp,int threads,boolean alternate,Progress progress) throws IOException {
+        this.cr=cr;this.tree=tree;this.gameDir=gameDir;this.level=level;this.threads=threads;this.webp=webp;this.progress=progress;
         String root=DocumentsContract.getTreeDocumentId(tree);
-        require("content".equals(tree.getScheme()) && AUTH.equals(tree.getAuthority()) && (GAME.equals(root)||"primary:DiffcutTool".equals(root)),"请选择内部存储中的 DiffcutTool/game 或 DiffcutTool");
+        require("content".equals(tree.getScheme()) && root!=null && !root.isEmpty(),"请先授权游戏库目录");
+        require(gameDir!=null && (gameDir.equals(root) || gameDir.startsWith(root+"/")),"游戏目录不在已授权范围内");
         valid(name);require(!name.startsWith("."),"请选择游戏库中的原版");
-        source=GAME+"/"+name; output=source+(alternate?"-Delta-Android":"-Delta");
+        source=gameDir+"/"+name; output=source+(alternate?"-Delta-Android":"-Delta");
     }
     private static void require(boolean ok,String error) throws IOException { if(!ok)throw new IOException(error); }
     private static void valid(String s) throws IOException {
@@ -65,7 +65,7 @@ final class CutJob {
     }
     private void noCollision() throws IOException {
         boolean found=false;
-        try(Cursor c=children(GAME)) {
+        try(Cursor c=children(gameDir)) {
             while(c.moveToNext()) {
                 require(!output.equalsIgnoreCase(c.getString(0)),"同名副本已存在，不会覆盖。可勾选另存 Android 副本。");
                 if(source.equals(c.getString(0)) && DIR.equals(c.getString(2)))found=true;
@@ -99,7 +99,7 @@ final class CutJob {
         require(out!=null,"无法创建副本："+name);
         String actual=DocumentsContract.getDocumentId(out);
         if(!expected.equals(actual)) {
-            if(folder && parent.equals(GAME) && actual.startsWith(GAME+"/.dc-"))DocumentsContract.deleteDocument(cr,out);
+            if(folder && parent.equals(gameDir) && actual.startsWith(gameDir+"/.dc-"))DocumentsContract.deleteDocument(cr,out);
             throw new IOException("系统重命名了文件，已停止："+name);
         }
         return actual;
@@ -302,7 +302,7 @@ final class CutJob {
             if(path.startsWith(web+"img/") && !lower.contains("/save/") && size>620 && size<=limit+1310720 && (lower.endsWith(".png")||lower.endsWith(".rpgmvp")||lower.endsWith(".png_")))images.add(path);
         }
         require(!images.isEmpty(),"没有可裁剪的图片");
-        stage=create(GAME,".dc-"+UUID.randomUUID(),true);
+        stage=create(gameDir,".dc-"+UUID.randomUUID(),true);
         total=directories.size()+images.size()+files.size()+1;
         for(String p:directories) {
             create(stage+(p.contains("/")?"/"+p.substring(0,p.lastIndexOf('/')):""),leaf(p),true);

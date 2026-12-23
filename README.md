@@ -11,7 +11,7 @@ Diffcut Tool（DT）是一个 Windows 游戏库和独立副本生成工具。它
 - 选中游戏后点「生成快捷方式」，在游戏目录生成 `游戏库显示名快捷启动.cmd`，可以单独移动脚本，也可以和游戏目录一起移动；双击时不打开游戏库。也支持 `Diffcut Tool.exe --launch [游戏目录] [--translation 译表.json]`，省略目录使用当前工作目录。详情见[便携包使用说明](app/README.md#快捷启动)。
 - MV/MZ 差分副本保留本地 `save` 的原相对路径、文件字节和空目录；不会迁移 AppData 等系统用户目录中的存档。建议先验证副本的启动、读档和常用场景，再考虑清理原版。
 - 主窗口启动后可后台检查 [GitHub Releases](https://github.com/774417678/Diffcut-Tool/releases/latest)，不发送游戏信息。也可在「设置」手动检查。点击「发现新版」或「安装更新」，优先下载匹配的增量包；没有匹配包时可在软件内下载完整包并更新。校验后退出、替换程序文件并重启。详见 [更新与发布](docs/windows-update.md)。
-- [Android 0.3.1 测试版下载](https://github.com/774417678/Diffcut-Tool/releases/tag/android-v0.3.1) · [使用说明](android/README.md)：离线扫描内部存储 `DiffcutTool/game/`，MV、MZ 放在同一层；支持标准游戏及兼容的 v2 差分和外挂译表。手机请用原版或「独立运行版」，不要选需要 Windows 启动器的「DCTool 版」。
+- [Android 测试版下载](https://github.com/774417678/Diffcut-Tool/releases/tag/android-v0.3.1) · [使用说明](android/README.md)：离线游戏库（可授权任意可写目录作为游戏库根目录），MV、MZ 放在同一层；支持标准游戏及兼容的 v2 差分和外挂译表。0.5.0 起本地裁剪已并入主应用。手机请用原版或「独立运行版」，不要选需要 Windows 启动器的「DCTool 版」。
 
 ## 导出游戏（Windows v2.4.2）
 
