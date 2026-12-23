@@ -15,12 +15,17 @@ final class GameClient extends WebViewClient {
     private final DeltaImages images;
     private final byte[] translation;
     private final byte[] saveScript;
+    private final byte[] toolsScript;
     GameClient(GameTree tree,String host,android.content.res.AssetManager assets) throws Exception {
-        this(tree,host,assets,false);
+        this(tree,host,assets,false,false);
     }
     GameClient(GameTree tree,String host,android.content.res.AssetManager assets,boolean linkSaves) throws Exception {
+        this(tree,host,assets,linkSaves,false);
+    }
+    GameClient(GameTree tree,String host,android.content.res.AssetManager assets,boolean linkSaves,boolean tools) throws Exception {
         this.tree=tree; this.host=host;
         saveScript=linkSaves?asset(assets,"linked-saves.js"):null;
+        toolsScript=tools?asset(assets,"game-tools.js"):null;
         // MZ loads the same file once as a script and once as a dedicated Worker.
         // Only this game's exact decoder URL is added, not self, other games or remote origins.
         workerSources="MZ".equals(tree.engine)?"blob: https://"+host+"/js/libs/vorbisdecoder.js":"blob:";
@@ -37,8 +42,11 @@ final class GameClient extends WebViewClient {
         }
     }
     private byte[] replacement(String path) throws IOException {
-        if(saveScript!=null && path.equalsIgnoreCase("MV".equals(tree.engine)?"js/rpg_managers.js":"js/rmmz_managers.js")) {
-            return append(DeltaImages.read(tree,path,4*1024*1024),saveScript);
+        if((saveScript!=null||toolsScript!=null) && path.equalsIgnoreCase("MV".equals(tree.engine)?"js/rpg_managers.js":"js/rmmz_managers.js")) {
+            byte[] source=DeltaImages.read(tree,path,4*1024*1024);
+            if(saveScript!=null) source=append(source,saveScript);
+            if(toolsScript!=null) source=append(source,toolsScript);
+            return source;
         }
         if(saveScript!=null && "MV".equals(tree.engine) && path.equalsIgnoreCase("js/plugins/Drill_CoreOfGlobalSave.js")) {
             byte[] source=DeltaImages.read(tree,path,2*1024*1024);
