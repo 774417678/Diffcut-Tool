@@ -30,9 +30,7 @@
         try {
             var canPass = Game_Player.prototype.canPass;
             Game_Player.prototype.canPass = function (x, y, d) {
-                if (!noclip || !window.$gameMap) return canPass.apply(this, arguments);
-                var map = window.$gameMap;
-                return map.isValid(map.roundXWithDirection(x, d), map.roundYWithDirection(y, d));
+                return noclip || canPass.apply(this, arguments);
             };
         } catch (e) { noclipPatched = false; }
     }

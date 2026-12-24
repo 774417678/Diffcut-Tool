@@ -44,9 +44,10 @@ late.$gameMap = {
     isValid: (x, y) => x >= 0 && y >= 0 && x < 5 && y < 5
 };
 const player = new late.Game_Player();
-assert.strictEqual(player.canPass(0, 4, 2), false);
+assert.strictEqual(player.canPass(0, 4, 2), true);
 assert.strictEqual(player.canPass(0, 3, 2), true);
 late.DiffcutTools.setNoclip(false);
+assert.strictEqual(player.canPass(0, 4, 2), false);
 assert.strictEqual(player.canPass(0, 3, 2), false);
 late.Scene_Battle = function () {};
 late.SceneManager._scene = new late.Scene_Battle();
