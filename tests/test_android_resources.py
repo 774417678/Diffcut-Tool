@@ -12,9 +12,10 @@ import struct
 class TestMobileResources(unittest.TestCase):
     def test_runtime_and_color(self):
         jdk = Path(os.environ.get('DIFFCUT_JDK','E:/application/Android_studio/jbr'))/'bin'
-        if not (jdk/'javac.exe').is_file():
+        javac, java = jdk / ('javac.exe' if os.name == 'nt' else 'javac'), jdk / ('java.exe' if os.name == 'nt' else 'java')
+        if not javac.is_file():
             self.skipTest('Set DIFFCUT_JDK to the Android Studio JBR')
-        src = Path(__file__).resolve().parents[1]/'android/cut/src/main/java/io/diffcut/mobile'
+        src = Path(__file__).resolve().parents[1]/'android/app/src/main/java/io/diffcut/mobile'
         with tempfile.TemporaryDirectory() as tmp:
             dest=Path(tmp)
             icc=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
@@ -42,8 +43,8 @@ public class Probe {
         check(WebpColor.fromPng(new byte[12])==null);
     }
 }''',encoding='utf8')
-            subprocess.run([jdk/'javac.exe','-encoding','UTF-8','-d',dest,src/'DesktopRuntime.java',src/'WebpColor.java',runner],check=True)
-            subprocess.run([jdk/'java.exe','-cp',dest,'io.diffcut.mobile.Probe'],cwd=dest,check=True,timeout=10)
+            subprocess.run([javac,'-encoding','UTF-8','-d',dest,src/'DesktopRuntime.java',src/'WebpColor.java',runner],check=True)
+            subprocess.run([java,'-cp',dest,'io.diffcut.mobile.Probe'],cwd=dest,check=True,timeout=10)
             with Image.open(dest/'with.webp') as restored:
                 self.assertEqual(icc,restored.info['icc_profile'])
                 self.assertEqual(image.tobytes(),restored.convert('RGBA').tobytes())

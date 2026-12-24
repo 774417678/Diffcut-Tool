@@ -14,11 +14,12 @@ public final class PlayerActivity extends Activity {
     private FrameLayout layout;
     private WebView web;
     private GamePad pad;
+    private ToolsPanel toolsPanel;
     private LinkedSaves saves;
     private boolean saveNotice;
     private String id;
     private int keySize;
-    private int dp(int n) { return Math.round(n*getResources().getDisplayMetrics().density); }
+    int dp(int n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private void immersive() {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|
             View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
@@ -44,12 +45,12 @@ public final class PlayerActivity extends Activity {
                 }));
                 android.content.SharedPreferences perf=getSharedPreferences("workspace",MODE_PRIVATE);
                 int workers=MainActivity.deltaWorkers(perf);
-                GameClient client=new GameClient(tree,host,getAssets(),link!=null,workers,perf.getBoolean("deltaRgba",false),perf.getBoolean("largeTextures",true));
+                GameClient client=new GameClient(tree,host,getAssets(),link!=null,true,workers,perf.getBoolean("deltaRgba",false),perf.getBoolean("largeTextures",true));
                 runOnUiThread(()->{ if(!isFinishing()&&!isDestroyed()) {
                     saves=link;
                     if(link!=null) start(client,host);
                     else new AlertDialog.Builder(this).setTitle("游戏目录尚未授权写入")
-                        .setMessage("要将游戏存档同步到 save，请返回游戏库，在目录设置中重新授权 DiffcutTool。继续以旧模式启动时，本次存档仅保留在应用内。")
+                        .setMessage("要将游戏存档同步到 save，请返回游戏库，在「设置 → 游戏库与维护 → 目录与存档授权」中重新授权游戏库目录。继续以旧模式启动时，本次存档仅保留在应用内。")
                         .setPositiveButton("返回游戏库",(d,i)->finish())
                         .setNegativeButton("用旧模式启动",(d,i)->start(client,host))
                         .setOnCancelListener(d->finish()).show();
@@ -92,6 +93,20 @@ public final class PlayerActivity extends Activity {
         pad.show(PadConfig.load(this,id));
         TextView menu=button("☰",Gravity.TOP|Gravity.RIGHT,0,0);
         menu.setOnClickListener(v->options());
+        TextView toolsButton=button("✎",Gravity.TOP|Gravity.RIGHT,1,0);
+        toolsButton.setOnClickListener(v->{
+            if(toolsPanel!=null) {
+                toolsPanel.bringToFront();
+                boolean show=toolsPanel.getVisibility()!=View.VISIBLE;
+                toolsPanel.setVisibility(show?View.VISIBLE:View.GONE);
+                if(show) toolsPanel.reloadMaps();
+            }
+        });
+        toolsPanel=new ToolsPanel(this,web);
+        FrameLayout.LayoutParams toolsParams=new FrameLayout.LayoutParams(dp(360),dp(420),Gravity.TOP|Gravity.LEFT);
+        toolsParams.setMargins(dp(8),dp(92),0,0);
+        layout.addView(toolsPanel,toolsParams);
+        toolsPanel.setVisibility(View.GONE);
         web.requestFocus(); web.loadUrl("https://"+host+"/index.html");
         // Report only engine state, not game contents, account info or save data.
         for(int delay:new int[]{3000,12000,30000})web.postDelayed(()->{

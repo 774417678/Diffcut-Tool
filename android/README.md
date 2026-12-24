@@ -1,18 +1,19 @@
 # Diffcut Tool · Android 0.4.6 测试版
 
-默认横屏，左侧选游戏、右侧启动或编辑按键，目录授权与重新扫描位于顶部。支持 Android 8.0 起的系统 WebView，建议使用近期版本。这里是独立的 Android Studio 工程，不附带游戏、RPG Maker 引擎或 NW.js。不申请全盘存储权限。播放器仅在主动检查移动端更新或下载裁剪插件时联网，游戏 WebView 与服务工作线程禁用网络加载；裁剪插件不申请联网权限。
+默认横屏，左侧选游戏、右侧启动或编辑按键，目录授权与重新扫描位于顶部。游戏库按上次游玩时间分组（最近 7 天 / 月份 / 从未游玩），分组可折叠，开始游戏后自动重排。支持 Android 8.0 起的系统 WebView，建议使用近期版本。这里是独立的 Android Studio 工程，不附带游戏、RPG Maker 引擎或 NW.js。不申请全盘存储权限。播放器仅在主动检查移动端更新时联网，游戏 WebView 与服务工作线程禁用网络加载。
 
-1. 首次启动点「初始化游戏库」→「创建目录」。使用系统预填的 `DiffcutTool` 名称，在内部存储根目录点「保存」，随后点「使用此文件夹」授权，程序补齐 `game`。Android 不允许静默写入任意顶层目录。已有目录选「已有目录」可直接授权 `DiffcutTool` 或其 `game`；部分厂商选择器不支持预填创建时请用选择器内的「新建文件夹」。播放器持久保留目录读写授权，只在各游戏的 `save/` 内保存；不需要 root。
-2. 把可信且有使用权的游戏按以下结构放入 `/storage/emulated/0/DiffcutTool/game/`。每款游戏一个文件夹，不加 MV/MZ 层。启动时自动扫描，复制新游戏后可点「重新扫描」。程序只读游戏，不会自动移动旧目录。
+1. 首次启动点「初始化游戏库」，在系统目录选择器中选择一个可写目录并授权，该目录就是游戏库根目录。Android 不允许静默写入任意顶层目录，目录选择器为准；部分厂商选择器可用「新建文件夹」。播放器持久保留目录读写授权，只在各游戏的 `save/` 内保存；不需要 root。
+2. 把可信且有使用权的游戏按以下结构放入已授权目录。每款游戏一个文件夹，不加 MV/MZ 层。启动时自动扫描，复制新游戏后可点「重新扫描」。程序只读游戏，不会自动移动旧目录。识别结果保存在应用私有清单中（不写入游戏目录）：目录未变化时直接复用，只有新增或修改过的游戏才重新读取元数据和图标，列表按上次游玩时间排序；「重新扫描」会强制全部重读。
+
+   从旧布局升级：旧版在授权目录下使用 `game` 子目录；现在请点「目录设置 → 重新授权」，直接选择原来的 `game` 目录。
 
 ```text
-DiffcutTool/
-└─ game/
-   ├─ 游戏一/www/index.html
-   ├─ 游戏二/index.html
-   └─ 游戏三-Delta/
-      ├─ diffcut-translation.json
-      └─ www/index.html
+游戏库目录/
+├─ 游戏一/www/index.html
+├─ 游戏二/index.html
+└─ 游戏三-Delta/
+   ├─ diffcut-translation.json
+   └─ www/index.html
 ```
 
 3. MZ 的本地 Vorbis 解码 Worker 仅允许当前游戏来源的 `js/libs/vorbisdecoder.js`，不需要联网。网页根需要 `index.html`、`data/System.json` 以及 `js/rpg_core.js` 或 `js/rmmz_core.js`。横屏触控，方向键移动，A 确认、B 取消、Shift 加速，右上角菜单切换按键或离开。离开前先在游戏内保存。
@@ -21,7 +22,7 @@ DiffcutTool/
 
 ## 检查移动端更新
 
-在「设置 → 游戏库与维护」点「检查移动端更新」。应用查询 GitHub Releases，失败时尝试第三方 GH-Proxy；只识别带版本一致的播放器 APK 附件的 `android-vX.Y.Z` 发布，包含公开预发布。Windows 版本、裁剪插件、仅有 Git 标签或源码的版本不参加比较。检查会区分没有更新、未发布 APK 和网络失败，不下载 APK、不跳转浏览器、不自动安装。
+在「设置 → 游戏库与维护」点「检查移动端更新」。应用查询 GitHub Releases，失败时尝试第三方 GH-Proxy；只识别带版本一致的播放器 APK 附件的 `android-vX.Y.Z` 发布，包含公开预发布。Windows 版本、仅有 Git 标签或源码的版本不参加比较。检查会区分没有更新、未发布 APK 和网络失败，不下载 APK、不跳转浏览器、不自动安装。
 
 ## Windows 副本兼容范围
 
@@ -33,7 +34,7 @@ DiffcutTool/
 
 ## 差分图加载性能
 
-在「设置 → 性能」可选 0–8 个 Worker，默认 6；0 使用串行模式，下次启动游戏生效。内存溢出或闪退时，请降低 Worker 数量。已手动选择过的档位不覆盖。并行只用于差分图重建，不是裁剪插件的工作线程数。同一张图的并发请求合并，关联差分帧共享已解码的基准图及其校验摘要。基准 PNG 用 Android 原生 Bitmap 解码，重建图通过 C++/系统 zlib 压缩后按原有 PNG 格式返回；原生库不可用时改用原 Java 路径。不修改游戏文件、差分格式或存档。
+在「设置 → 性能」可选 0–8 个 Worker，默认 6；0 使用串行模式，下次启动游戏生效。内存溢出或闪退时，请降低 Worker 数量。已手动选择过的档位不覆盖。并行只用于差分图重建，不是本地裁剪的工作线程数。同一张图的并发请求合并，关联差分帧共享已解码的基准图及其校验摘要。基准 PNG 用 Android 原生 Bitmap 解码，重建图通过 C++/系统 zlib 压缩后按原有 PNG 格式返回；原生库不可用时改用原 Java 路径。不修改游戏文件、差分格式或存档。
 
 「RGBA 直传」默认关闭，仅用于 MV 1.6 的兼容差分帧；非标准色彩元数据、未命中索引或直传失败时走常规 PNG 路径。若插件依赖 HTMLImageElement 或出现渲染问题，请关闭直传。
 
@@ -41,16 +42,19 @@ DiffcutTool/
 
 「设置 → 兼容性 → 大纹理兼容（MV / MZ）」默认开启，重新启动游戏后生效。MV 优先按可见小帧裁切超大图集；其余超限的 PNG/WebP 等图像或画布纹理按设备 WebGL 上限缩小上传，不动原文件、精灵尺寸和图集坐标，画面可能略有变软。不处理原生 Unity、任意 WebGL 插件或未能成功解码的图片。
 
-## 可选插件：RPG Cut 1.1.1
+## 本地裁剪
 
-- 只玩游戏不需要插件。点「设置 → 游戏库与维护 → 裁剪插件」下载或检查更新，不打开浏览器。直连 GitHub，失败后自动尝试第三方 GH-Proxy 加速；两者均限制 HTTPS、重定向域名及 32 MiB 大小。镜像能看到下载请求，不向线路发送游戏内容或目录。校验包名、签名、接口与版本，拒绝降级；Android 需要确认安装，首次使用可能提示允许此来源。没有发布附件时两条线路都会失败，可手动安装同签名插件。
-- 插件是无桌面图标的独立 APK，主程序与插件互验签名。维护者使用相同的受控签名密钥构建两者，将 `Diffcut-RPG-Cut.apk` 作为独立预发布标签 `android-cut-v1` 的固定附件，不覆盖 Windows latest；更新提高插件 versionCode。调试签名仅用于本地测试，勿交付密钥。
-- 在游戏详情选「本地裁剪」，首次给插件单独授权 `DiffcutTool/game` 读写。只处理未裁剪的 MV/MZ 原版。保留原目录；同名 `-Delta` 副本不覆盖。需要与旧结果比较时勾选「另存为 -Delta-Android」，原有存档不会迁入新目录。采用隐藏临时目录，逐文件写后复核；无净收益或取消时不发布。请保持前台并预留一份副本空间。强制结束或断电可能遗留 `.dc-` 临时目录。成功后返回游戏库重新扫描，副本有独立网页存档及按键设置。
+- 0.4.6 起裁剪功能已并入主应用：游戏详情点「本地裁剪」直接进入，不再下载或安装独立插件 APK。只玩游戏时不会进入该页面。
+- 使用游戏库目录已有的读写授权。只处理未裁剪的 MV/MZ 原版。保留原目录；同名 `-Delta` 副本不覆盖。需要与旧结果比较时勾选「另存为 -Delta-Android」，原有存档不会迁入新目录。采用隐藏临时目录，逐文件写后复核；无净收益或取消时不发布。请保持前台并预留一份副本空间。强制结束或断电可能遗留 `.dc-` 临时目录。成功后返回游戏库重新扫描，副本有独立网页存档及按键设置。
 - 工作线程 1–12，默认 7。线程数、差分强度和 WebP 选项在开始时记住。按图片尺寸与堆上限动态限制实际并发；线程数不是实际同时解码的大图数。进度按创建目录、图片分析、写入复核与最后发布的总步数计，不是字节比例或耗时估计。取消后等待工作线程退出再清理临时目录。
 - 通过尺寸预检、有序候选选择和按字节限制的 LRU 缓存复用基准像素；同一基准图并发缺失时只让一个线程重读。独立候选若差分无净收益直接复用当前像素尝试 WebP。多个线程使用独立复制缓冲区；索引按路径顺序汇总，仍校验基准文件和每份输出。
 - 参考 Windows 2.4.2 的无损方案：同尺寸 dHash 与采样筛选，单跳 XOR / 32×32 分块 / 相同帧择小，zlib 1、3、6、9（默认 9），校验还原像素。候选抽样及移动内存上限与桌面不同。默认再尝试精确无损 WebP，跳过基准图和差分图，完整 RGBA 不同或体积无收益时保留原图。PNG 文字注释、物理尺寸与时间戳可能被移除；RGB ICC 逐字节移入 WebP，不能安全转换的颜色配置、超限或特殊格式保留。没有移植有损图像、Vorbis 转码、数据库压缩。音频和数据库保持原样。
 - Android 通过 WebView 运行。仅对入口和核心文件符合标准的 NW.js 游戏，在副本中省略已知 Windows 主机、运行库与对应语言包，不按扩展名全局过滤。遇到非标准入口、附带 package.nw、未知 DLL 或自定义资源仍复制。节省量指副本与原目录之差；保留两者并不释放设备空间。
 - 本地副本依赖安卓播放器解码，不等于桌面独立导出，不可直接分发。未提供 Unity 处理或模拟。
+
+## 修改工具（游戏内）
+
+右上角 ✎ 打开原生修改面板：金钱、穿墙、游戏速度、传送至目标地图。修改只作用于本次运行，不改写游戏文件。面板是原生视图，不受游戏页面层级影响；具体功能依赖游戏自身提供的对象，未进入游戏时面板会提示。
 
 ## 自定义虚拟按键
 
@@ -60,4 +64,15 @@ DiffcutTool/
 
 ## 构建
 
-Android Studio 打开本目录（AGP 8.7.3，Gradle 8.9，SDK 34）。Windows 命令行构建可用 `python android/build_debug.py`，需要标准调试密钥、JDK 17+（DIFFCUT_JDK）及 Android SDK 34/build-tools 34.0.0 和 37.0.0（D8；ANDROID_HOME）。播放器与裁剪插件均需 NDK 25.1.8937393 和 CMake 3.22.1。仅裁剪插件首次构建通过 CMake 获取并校验 libwebp 1.6.0；离线时将 `DIFFCUT_WEBP_ARCHIVE` 指向官方源码包 `libwebp-1.6.0.tar.gz`（Gradle 用 CMake 变量 `WEBP_ARCHIVE`）。原生库包含 arm64-v8a、armeabi-v7a 与 x86_64，播放器另支持 x86。libwebp 的 COPYING、PATENTS 随插件打包。两个安装包分别在 `app/build` 和 `cut/build`，仅供本地调试，非正式签名。独立脚本和 Gradle 使用相同 Java 源码、资源及清单。
+Android Studio 打开本目录（AGP 8.7.3，Gradle 8.9，SDK 34）。命令行构建分平台：
+
+- Windows：`python android/build_debug.py`，需要标准调试密钥、JDK 17+（`DIFFCUT_JDK`）及 Android SDK 34/build-tools 34.0.0 和 37.0.0（D8；`ANDROID_HOME`）。
+- Linux：`python android/build_debug_linux.py`，从 `ANDROID_HOME`/`ANDROID_SDK_ROOT`（默认 `~/Android/Sdk`）和 `DIFFCUT_JDK`/`JAVA_HOME` 查找工具，缺少调试密钥时用 `keytool` 生成标准 debug keystore；同样需要 SDK 34、build-tools、NDK 25.1.8937393 和 CMake 3.22.1。设置 `DIFFCUT_SKIP_NATIVE=1` 可跳过原生库（本地裁剪将不能尝试无损 WebP，差分图改用 Java PNG 压缩）。
+
+首次构建通过 CMake 获取并校验 libwebp 1.6.0；离线时将 `DIFFCUT_WEBP_ARCHIVE` 指向官方源码包 `libwebp-1.6.0.tar.gz`（Gradle 用 CMake 变量 `WEBP_ARCHIVE`）。原生库包含 arm64-v8a、armeabi-v7a、x86_64 与 x86；libwebp 的 COPYING、PATENTS 随应用打包。安装包在 `app/build` 下，仅供本地调试，非正式签名。独立脚本和 Gradle 使用相同 Java 源码、资源及清单。
+
+## 自动发布
+
+同时提高 `android/app/src/main/AndroidManifest.xml` 与 `android/app/build.gradle` 中的 `versionName`、`versionCode` 并推送到 `main` 后，`.github/workflows/android-release.yml` 会自动构建 `Diffcut-Android-v<版本>-debug.apk`，创建 `android-v<版本>` 预发布并上传 APK；两条版本号不一致或版本没有变化时不会发布。也可以在 Actions 页面手动运行 `workflow_dispatch`，同名 tag 已存在时跳过。
+
+发布签名使用仓库 Secret `ANDROID_KEYSTORE_BASE64`（base64 编码的 PKCS12/JKS 密钥库，必须与历史 APK 使用同一签名密钥，否则已安装用户无法覆盖升级）。密钥别名与口令可分别用 `ANDROID_KEY_ALIAS`（默认 `androiddebugkey`）、`ANDROID_KEYSTORE_PASSWORD`（默认 `android`）和 `ANDROID_KEY_PASSWORD`（默认与密钥库口令相同）覆盖。

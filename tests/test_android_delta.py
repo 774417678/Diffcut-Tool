@@ -28,7 +28,8 @@ class MobileDelta(unittest.TestCase):
 
     def test_desktop_to_mobile(self):
         jdk = Path(os.environ.get('DIFFCUT_JDK', 'E:/application/Android_studio/jbr')) / 'bin'
-        if not (jdk / 'javac.exe').is_file():
+        javac, java = jdk / ('javac.exe' if os.name == 'nt' else 'javac'), jdk / ('java.exe' if os.name == 'nt' else 'java')
+        if not javac.is_file():
             self.skipTest('Set DIFFCUT_JDK to the Android Studio JBR')
         source = ROOT / 'android/app/src/main/java/io/diffcut/mobile/DeltaCodec.java'
         with tempfile.TemporaryDirectory() as tmp:
@@ -54,7 +55,7 @@ public class Check {
         }
     }
 }''', encoding='utf8')
-            subprocess.run([jdk/'javac.exe', '-encoding','UTF-8','-d',d,source,runner], check=True)
+            subprocess.run([javac, '-encoding','UTF-8','-d',d,source,runner], check=True)
             rng = random.Random(7)
             base = rng.randbytes(65*67*4)
             (d/'base').write_bytes(base)
@@ -76,7 +77,7 @@ public class Check {
                     name = kind+str(mode)
                     files.append(name)
                     (d/name).write_bytes(payload)
-            subprocess.run([jdk/'java.exe','-cp',d,'io.diffcut.mobile.Check',*files], cwd=d, check=True)
+            subprocess.run([java,'-cp',d,'io.diffcut.mobile.Check',*files], cwd=d, check=True)
             for mode, pixels in enumerate(cases):
                 with Image.open(d/f'ok{mode}.png') as png:
                     self.assertEqual(png.size,(65,67))

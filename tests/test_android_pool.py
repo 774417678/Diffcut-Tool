@@ -9,9 +9,10 @@ import unittest
 class CutPoolTest(unittest.TestCase):
     def test_pool(self):
         jdk = Path(os.environ.get('DIFFCUT_JDK', 'E:/application/Android_studio/jbr')) / 'bin'
-        if not (jdk / 'javac.exe').is_file():
+        javac, java = jdk / ('javac.exe' if os.name == 'nt' else 'javac'), jdk / ('java.exe' if os.name == 'nt' else 'java')
+        if not javac.is_file():
             self.skipTest('Set DIFFCUT_JDK to the Android Studio JBR')
-        src = Path(__file__).resolve().parents[1] / 'android/cut/src/main/java/io/diffcut/mobile/CutPool.java'
+        src = Path(__file__).resolve().parents[1] / 'android/app/src/main/java/io/diffcut/mobile/CutPool.java'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             test = root / 'Probe.java'
@@ -62,5 +63,5 @@ public class Probe {
         } catch(InterruptedIOException ok){}
     }
 }''', encoding='utf8')
-            subprocess.run([jdk/'javac.exe','-encoding','UTF-8','-d',root,src,test],check=True)
-            subprocess.run([jdk/'java.exe','-cp',root,'io.diffcut.mobile.Probe'],check=True,timeout=20)
+            subprocess.run([javac,'-encoding','UTF-8','-d',root,src,test],check=True)
+            subprocess.run([java,'-cp',root,'io.diffcut.mobile.Probe'],check=True,timeout=20)
