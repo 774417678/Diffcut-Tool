@@ -38,7 +38,21 @@ late.SceneManager = { updateMain() { updates++; }, updateScene() { updates += 10
 late.Game_Player = function () {};
 late.Game_Player.prototype.canPass = function () { return false; };
 assert.strictEqual(late.DiffcutTools.setNoclip(true), true);
-assert.strictEqual(late.Game_Player.prototype.canPass.call({}, -1, -1, 2), true);
+late.$gameMap = {
+    roundXWithDirection: x => x,
+    roundYWithDirection: y => y + 1,
+    isValid: (x, y) => x >= 0 && y >= 0 && x < 5 && y < 5
+};
+const player = new late.Game_Player();
+assert.strictEqual(player.canPass(0, 4, 2), false);
+assert.strictEqual(player.canPass(0, 3, 2), true);
+late.DiffcutTools.setNoclip(false);
+assert.strictEqual(player.canPass(0, 3, 2), false);
+late.Scene_Battle = function () {};
+late.SceneManager._scene = new late.Scene_Battle();
+late.$gameTroop = { members: () => [] };
+late.BattleManager = { processVictory() { throw Error('plugin failure'); } };
+assert.match(late.DiffcutTools.battle(true), /plugin failure/);
 assert.strictEqual(late.DiffcutTools.setSpeed(3), 3);
 late.SceneManager.updateMain.call(late.SceneManager);
 assert.strictEqual(updates, 21);

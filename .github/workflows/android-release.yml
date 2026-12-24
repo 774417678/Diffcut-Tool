@@ -58,7 +58,11 @@ jobs:
                       ['git', 'show', before + ':android/app/src/main/AndroidManifest.xml'],
                       text=True, stderr=subprocess.DEVNULL)
                   match = re.search(r'android:versionName="([^"]+)"', old)
-                  previous = match.group(1) if match else None
+                  old_code = re.search(r'android:versionCode="([0-9]+)"', old)
+                  if not match or not old_code:
+                      raise SystemExit('Missing previous Android version')
+                  previous = tuple(map(int, match.group(1).split('.')))
+                  previous_code = int(old_code.group(1))
               except subprocess.CalledProcessError:
                   pass
 
@@ -67,12 +71,12 @@ jobs:
               ['git', 'rev-parse', '-q', '--verify', 'refs/tags/' + tag],
               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
           build = os.environ.get('EVENT') == 'workflow_dispatch' or (
-              previous is not None and previous != version)
+              previous is not None and tuple(map(int, version.split('.'))) > previous and int(version_code) > previous_code)
           if exists:
               print('Release tag ' + tag + ' already exists; skipping')
               build = False
           elif not build:
-              print('Android version unchanged (' + version + '); skipping')
+              print('Both Android versions must increase (' + version + '); skipping')
           else:
               print('Building Android ' + version)
           print('release=' + ('true' if build else 'false'))
@@ -140,7 +144,7 @@ jobs:
           set -euo pipefail
           apk="android/app/build/Diffcut-Android-v${VERSION}-debug.apk"
           sha="$(sha256sum "$apk" | cut -d' ' -f1)"
-          notes="$(printf 'Android 播放器测试版。\n\n调试签名测试包。\n\nSHA-256：`%s`' "$sha")"
+          notes="$(printf 'Android 播放器测试版。\n\n测试包，覆盖升级需签名一致。\n\nSHA-256：`%s`' "$sha")"
           gh release create "$TAG" "$apk" \
             --target "$GITHUB_SHA" \
             --title "Diffcut Tool Android ${VERSION}" \

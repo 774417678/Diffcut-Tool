@@ -30,7 +30,9 @@
         try {
             var canPass = Game_Player.prototype.canPass;
             Game_Player.prototype.canPass = function (x, y, d) {
-                return noclip ? true : canPass.call(this, x, y, d);
+                if (!noclip || !window.$gameMap) return canPass.apply(this, arguments);
+                var map = window.$gameMap;
+                return map.isValid(map.roundXWithDirection(x, d), map.roundYWithDirection(y, d));
             };
         } catch (e) { noclipPatched = false; }
     }
@@ -44,14 +46,14 @@
     function mapList() {
         if (!window.$dataMapInfos) return null;
         var infos = $dataMapInfos, out = [];
-        function fullName(start) {
-            var parts = [], seen = {}, info = start, depth = 0, index = start.id;
+        function fullName(index) {
+            var parts = [], seen = {}, info = infos[index], depth = 0;
             while (info && depth++ < 64) {
                 if (seen[index]) break;
                 seen[index] = true;
                 if (info.name) parts.unshift(info.name);
                 var parent = info.parentId != null ? info.parentId : info.parent;
-                if (!parent || !infos[parent]) break;
+                if (!Number.isInteger(parent) || parent <= 0 || parent >= infos.length || !infos[parent]) break;
                 index = parent;
                 info = infos[parent];
             }
@@ -59,7 +61,7 @@
         }
         for (var j = 1; j < infos.length; j++) {
             var info = infos[j];
-            if (info && info.name) out.push({ id: j, name: fullName(info) });
+            if (info && info.name) out.push({ id: j, name: fullName(j) });
         }
         return out;
     }
@@ -67,13 +69,15 @@
         if (!window.SceneManager || !SceneManager._scene) return '尚未进入游戏';
         if (!window.Scene_Battle || !(SceneManager._scene instanceof Scene_Battle)) return '当前不在战斗';
         try {
+        if (!window.BattleManager || typeof BattleManager[win ? 'processVictory' : 'processDefeat'] !== 'function')
+            return '当前战斗系统不支持此操作';
         if (win) {
             $gameTroop.members().forEach(function (enemy) { enemy.die(); });
-            try { BattleManager.processVictory(); } catch (e) { }
+            BattleManager.processVictory();
             return '已击倒全部敌人';
         }
         $gameParty.members().forEach(function (actor) { actor.die(); });
-        try { BattleManager.processDefeat(); } catch (e) { }
+        BattleManager.processDefeat();
         return '已击倒我方全员';
         } catch (e) { return '出错：' + e; }
     }
