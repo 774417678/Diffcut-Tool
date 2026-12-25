@@ -1,4 +1,6 @@
-# Diffcut Tool 2.6.3 · Windows x64
+# Diffcut Tool 2.7.3 · Windows x64
+
+MV/MZ 裁剪采用统一的 RGBA 图像处理流程，使用 C++ 加速解码、特征提取和差分压缩。检测到 `js/plugins/PixiApngAndGif.js` 时，即使插件已停用，也会跳过该游戏的 WebP 转码并记录日志。
 
 将工具完整解压到可写目录，运行 `Diffcut Tool.exe`。需要 .NET Framework 4.8。
 

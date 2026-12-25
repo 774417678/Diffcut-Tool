@@ -12,7 +12,7 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("2.6.3.0")]
+[assembly: AssemblyVersion("2.7.3.0")]
 public class Game {
  public string exe,name,engine,kind;
  public double? Ratio {get;private set;}
@@ -25,8 +25,15 @@ public class Game {
   if(Directory.Exists(Path.Combine(d,data))){g.engine="Unity";if(g.Has(data+"/data.unity3d"))g.kind="UnityFS";}
   else if(g.Has("js/rmmz_core.js")||g.Has("www/js/rmmz_core.js"))g.engine="MZ";
   else if(g.Has("www/js/rpg_core.js")||g.Has("js/rpg_core.js"))g.engine="MV";
-  else if(g.Has("Game.rgss3a")||g.Has("System/RGSS300.dll"))g.engine="VX Ace";
-  else if(g.Has("Game.rgssad")||g.Has("mkxp.conf"))g.engine="XP";
+  else if(g.Has(".diffcut-rgss/index.json")){
+   g.kind="RGSS";
+   var tag=Path.Combine(d,".diffcut-rgss/engine.txt");
+   try { if(File.Exists(tag) && new FileInfo(tag).Length<=16)g.engine=File.ReadAllText(tag).Trim(); } catch(IOException) {} catch(UnauthorizedAccessException) {}
+   if(!g.IsRgss)g.engine="RGSS";
+  }
+  else if(g.Has("Game.rgss2a")||g.Has("RGSS202E.dll")||g.Has("Data/Scripts.rvdata"))g.engine="VX";
+  else if(g.Has("Game.rgss3a")||g.Has("System/RGSS300.dll")||g.Has("System/RGSS301.dll")||g.Has("RGSS301.dll")||g.Has("Data/Scripts.rvdata2"))g.engine="VX Ace";
+  else if(g.Has("Game.rgssad")||g.Has("mkxp.conf")||g.Has("Data/Scripts.rxdata"))g.engine="XP";
   if(g.engine=="MV"||g.engine=="MZ"){
    var core=g.engine=="MV"?"rpg_core.js":"rmmz_core.js";
    var js=g.Has("www/js/"+core)?"www/js/":"js/";
@@ -44,7 +51,9 @@ public class Game {
  public bool ExternalLoader {get{return (engine=="MV" || engine=="MZ") && Has(".diffcut-loader");}}
  public bool HasDelta {get{return Has("js/cgt-index.json") || Has("www/js/cgt-index.json");}}
  public bool UsesDeltaLoader {get{return (engine=="MV" || engine=="MZ") && HasDelta && (ExternalLoader || kind.StartsWith("Delta",StringComparison.Ordinal));}}
- public bool ProcessedRpg {get{return ExternalLoader || kind=="Delta" || kind=="Delta + WebP" || kind=="WebP" || kind=="音频" || kind.EndsWith(" + 音频",StringComparison.Ordinal);}}
+ public bool ExperimentalDelta {get{return engine=="XP" || engine=="VX Ace";}}
+ public bool IsRgss {get{return engine=="XP" || engine=="VX" || engine=="VX Ace";}}
+ public bool ProcessedRpg {get{return kind=="RGSS" || ExternalLoader || kind=="Delta" || kind=="Delta + WebP" || kind=="WebP" || kind=="音频" || kind.EndsWith(" + 音频",StringComparison.Ordinal);}}
  public bool Shared { get {return String.Equals(Path.GetFileName(exe),Marker,StringComparison.OrdinalIgnoreCase);} }
  public string RuntimeKey(){
   if(!Shared || new FileInfo(exe).Length>80 || (File.GetAttributes(exe)&FileAttributes.ReparsePoint)!=0)throw new IOException("公共运行库标识无效。");
@@ -73,7 +82,7 @@ public class Game {
   }
   if(ExternalLoader){
    var home=Path.Combine(Library.Base,"rpg");
-   if(Shared || !HasDelta || !File.Exists(Path.Combine(home,"delta-bridge.js")) || !File.Exists(Path.Combine(home,"cgt-png","png.js")))
+   if(!HasDelta || !File.Exists(Path.Combine(home,"delta-bridge.js")) || !File.Exists(Path.Combine(home,"cgt-png","png.js")))
     throw new IOException("DCTool 差分加载组件或游戏索引不完整，请检查工具版本与导出文件。");
    p.EnvironmentVariables["DIFFCUT_RPG_HOME"]=home;
   }
@@ -287,7 +296,7 @@ public partial class Library : Form {
         list.Visible = list.Items.Count != 0;
         jobs.Visible = queue.Count != 0;
         progress.Visible=busy;
-        runAll.Enabled = !busy && queue.Count != 0;
+        runAll.Enabled = !busy && queue.Any(item=>!item.ExperimentalDelta);
         restore.Visible = g != null && g.Shared && g.Has(".diffcut-nw.json");
         locations.Enabled = true;
         stop.Visible=running!=null;
@@ -304,9 +313,10 @@ public partial class Library : Form {
         compress.Visible = copy.Visible = discard.Visible = runAll.Visible = queue.Count > 0;
         discard.Visible=queue.Count>0 && running==null;
         compress.Enabled = copy.Enabled = discard.Enabled = !busy && job != null;
+        if (job!=null && job.ExperimentalDelta) compress.Enabled=false;
         bool canUnity=job!=null && job.engine=="Unity" && Supported(job);
         codec.Visible=preview.Visible=canUnity;
-        rpg.Visible=share.Visible=job!=null && job.engine!="Unity" && Supported(job);
+        rpg.Visible=share.Visible=job!=null && job.engine!="Unity" && !job.IsRgss && Supported(job);
         share.Enabled=rpg.Enabled=codec.Enabled=preview.Enabled=!busy;
         Invalidate();
     }
@@ -448,6 +458,10 @@ public partial class Library : Form {
         try {
             if (!InsideLibrary(g.Root) || Linked(g.exe))
                 throw new IOException("游戏必须位于当前游戏库。");
+            if (g.kind=="RGSS") {
+                await RunPython("rpg/delta.py",new {action="rgss-launch",root=g.Root,exe=Path.GetFileName(g.exe)});
+                return;
+            }
             string key = null;
             if (g.Shared) {
                 key = g.RuntimeKey();
@@ -481,22 +495,26 @@ public partial class Library : Form {
         } catch (Exception ex) { if (!IsDisposed) Error(ex.Message); }
         finally { launching--; if (!IsDisposed) ShowSelection(); }
     }
-    static bool Supported(Game g) { return Supported(g,storage.withBundles); }
-    static bool Supported(Game g,bool bundles) {
+    static bool Supported(Game g) { return Supported(g,storage.withBundles,storage.rgssDelta); }
+    static bool Supported(Game g,bool bundles,bool rgssDelta) {
+        if (g.ExperimentalDelta) return false;
         if (g.engine=="Unity") return g.kind=="原版" || (bundles && g.kind=="UnityFS");
-        return g.kind=="原版" && (g.engine=="MV" || g.engine=="MZ");
+        return g.kind=="原版" && (g.IsRgss || g.engine=="MV" || g.engine=="MZ");
     }
     static string FreeDestination(string name) {
         var path = Path.Combine(GameFolder, name);
         for (int n = 2; Directory.Exists(path) || File.Exists(path); n++) path = Path.Combine(GameFolder, name + " (" + n + ")");
         return path;
     }
+    static bool ImportDelta(Game game) {
+        return game.UsesDeltaLoader && !game.Shared;
+    }
     async Task ProcessGame(Game g, bool raw, bool dry, Batch batch) {
         var stage=Path.Combine(GameFolder,".dt-"+Guid.NewGuid().ToString("N").Substring(0,16));
         if(Directory.Exists(stage))throw new IOException("临时目录已存在，请重试。");
         Directory.CreateDirectory(stage);
         var cacheStage=Path.Combine(RuntimeFolder,Path.GetFileName(stage));
-        bool creatingRuntime=batch.Shared && !raw && g.engine!="Unity";
+        bool creatingRuntime=raw ? ImportDelta(g) : batch.Shared && g.engine!="Unity";
         if(creatingRuntime) {
             try {
                 if(Linked(RuntimeFolder) || Directory.Exists(cacheStage))throw new IOException("公共库暂存路径不可用。");
@@ -517,14 +535,18 @@ public partial class Library : Form {
         string originalName = Path.GetFileName(g.Root);
         long before = !raw && !dry ? await Task.Run(()=>CompressionRatio.TryMeasure(g.Root,token),token) : 0;
         if (originalName.StartsWith(".dt-", StringComparison.OrdinalIgnoreCase)) throw new IOException("目录名使用了工具保留前缀 .dt-。");
-        string suffix = raw ? "" : unity ? "-UnityFS" : "-Delta";
+        string suffix = raw ? "" : unity ? "-UnityFS" : g.IsRgss ? "-RGSS" : "-Delta";
         var output = Path.Combine(stage,"out");
         {
             token.ThrowIfCancellationRequested();
-            if (raw) await Task.Run(() => CopyTree(g.Root,output,token,new byte[1024*1024]),token);
+            if (raw) {
+                await Task.Run(() => CopyTree(g.Root,output,token,new byte[1024*1024]),token);
+                if (ImportDelta(g))
+                    await RunPython("rpg/delta.py",new { action="import-delta", root=output, engine=g.engine, entry=Path.GetFileName(g.exe) },token,stage);
+            }
             else {
                 object input = unity ? (object)new { root=g.Root, exe=Path.GetFileName(g.exe), dest=output, lzma=option%2==1, crunch=option>1 && g.kind=="原版", with_bundles=batch.WithBundles, preview=dry, quality=batch.Quality, threads=batch.Threads }
-                    : new { root=g.Root, engine=g.engine, dest=output, shared=batch.Shared, exe=Path.GetFileName(g.exe), level=batch.Level, workers=batch.Workers,
+                    : new { root=g.Root, engine=g.engine, dest=output, rgssDelta=batch.RgssDelta, shared=batch.Shared, exe=Path.GetFileName(g.exe), level=batch.Level, workers=batch.Workers,
                             webp=batch.WebP, webp_method=batch.WebPMethod, webp_quality=batch.WebPQuality, audio=batch.Audio };
                 await RunPython(unity ? "unity.py" : "rpg/delta.py", input,token,stage);
             }
@@ -532,7 +554,7 @@ public partial class Library : Form {
             if (dry) return;
             var exe = Path.Combine(output, Path.GetFileName(g.exe));
             var marker = Path.Combine(output, Game.Marker);
-            if (!raw && !unity && batch.Shared && File.Exists(marker)) {
+            if ((raw ? ImportDelta(g) : !unity && batch.Shared) && File.Exists(marker)) {
                 if (!Paths.Equals(LibraryEntry(output), marker) || Game.Read(marker).engine != g.engine || File.Exists(exe))
                     throw new IOException("无法验证公共运行库入口。");
             } else {
@@ -589,13 +611,15 @@ public partial class Library : Form {
         try {
             foreach (var game in pending) {
                 if(batch.Token.IsCancellationRequested)break;
+                if (!raw && game.ExperimentalDelta) continue;
                 Append("开始  " + game.name);
                 try {
                     if (Linked(GameFolder) || !File.Exists(game.exe) || Linked(game.exe) || Linked(game.Root)) throw new IOException("找不到可用的游戏目录或文件。");
                     if (ContainsPath(game.Root, GameFolder) || ContainsPath(game.Root, RuntimeFolder) || ContainsPath(RuntimeFolder, game.Root))
                         throw new IOException("输入游戏不能包含库目录，也不能位于运行库内。请检查存储位置。");
                     var now = Game.Read(game.exe);
-                    var supported=Supported(now,batch.WithBundles);
+                    if (!raw && now.ExperimentalDelta) continue;
+                    var supported=Supported(now,batch.WithBundles,batch.RgssDelta);
                     if (dry && !(supported && now.engine == "Unity")) continue;
                     if (!raw && supported && now.kind=="UnityFS" && batch.Codec>1)
                         Append("已有 UnityFS 主容器：保留原纹理编码，不再应用 Crunch。");
@@ -621,7 +645,7 @@ public partial class Library : Form {
         var targets=all ? queue : new List<Game> { jobs.SelectedItem as Game };
         if (!raw && !dry && codec.SelectedIndex > 1 && targets.Any(g=>g!=null && g.kind=="原版" && g.engine=="Unity")
             && MessageBox.Show(this, "Crunch 会有损重编码 Unity 纹理。继续？", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return;
-        if (!raw && !dry && targets.Any(g=>g!=null && Supported(g) && g.engine!="Unity")) {
+        if (!raw && !dry && targets.Any(g=>g!=null && Supported(g) && !g.IsRgss && g.engine!="Unity")) {
             var warning=(storage.webp==2 ? "图片：有损 WebP（质量 "+storage.webpQuality+"）。\r\n" : "")
                 +(storage.audioEnabled ? "音频：Vorbis Q"+storage.audioQuality+(storage.audioQuality<=3 ? "，将尝试重编码中等码率音乐，可能听出音质下降。\r\n" : "，按源码率筛选。\r\n") : "");
             if(warning.Length>0)warning+="有损处理不可逆，完全还原也无法恢复原始画质或音质。\r\n";

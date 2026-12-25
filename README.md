@@ -4,7 +4,7 @@ Diffcut Tool（DT）是一个 Windows 游戏库和独立副本生成工具。它
 
 ## 下载与使用
 
-Windows v2.6.3：MV/MZ 差分图片复用私有基图摘要，保留完整 SHA-256 校验，使用 libdeflate 快速输出标准无损 PNG；不兼容时保留 WIC / Node.js 回退。
+Windows v2.7.3 · MV/MZ 裁剪采用统一的 RGBA 图像处理流程，使用 C++ 加速解码、特征提取和差分压缩。检测到 `js/plugins/PixiApngAndGif.js` 时，即使插件已停用，也会跳过该游戏的 WebP 转码并记录日志。
 
 在 GitHub **Releases** 下载 Windows x64 便携包，完整解压到可写目录，运行 `Diffcut Tool.exe`。Python 和图片处理依赖已随包提供（可选音频转码需另备 FFmpeg），无需另装 Python、Node.js 或 Unity 编辑器；Windows 需具备 .NET Framework 4.8。发行包不包含游戏、游戏引擎运行时或存档。
 

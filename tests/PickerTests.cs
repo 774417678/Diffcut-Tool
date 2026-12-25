@@ -58,7 +58,7 @@ class PickerTests {
         Check(defaults.level==9 && defaults.workers==10 && defaults.share && defaults.webp==1 && defaults.webpMethod==6 && defaults.webpQuality==92 && !defaults.audioEnabled && defaults.audioQuality==7 && defaults.unity==1 && defaults.withBundles && defaults.quality==255 && defaults.threads==6,"default compression profile");
         var settings=Path.Combine(Library.Base,"diffcut-paths.json");
         File.WriteAllText(settings,"{\"game\":\"game\"}");
-        Check(StoragePaths.Load().deltaWorkers==2 && !StoragePaths.Load().deltaDirect,"legacy performance settings default to two workers and no RGBA direct");
+        Check(!StoragePaths.Load().rgssDelta && StoragePaths.Load().deltaWorkers==2 && !StoragePaths.Load().deltaDirect,"legacy performance settings default to two workers and no RGBA direct");
         foreach(var count in new[]{-1,0,1,2,3,4,5}) {
             File.WriteAllText(settings,"{\"deltaWorkers\":"+count+"}");
             var current=StoragePaths.Load();
@@ -80,7 +80,7 @@ class PickerTests {
                 } catch(Exception err){ check.SetException(err);d.Close(); }
             }));
             Button(f,"设置").PerformClick();await check.Task;
-            var saved=StoragePaths.Load();Check(saved.withBundles && saved.unity==3 && saved.level==9 && saved.theme=="dark" && saved.webp==2 && saved.webpMethod==0 && saved.webpQuality==97 && !saved.audioEnabled && saved.audioQuality==2 && saved.deltaWorkers==0 && saved.deltaDirect,"saved values");
+            var saved=StoragePaths.Load();Check(!saved.rgssDelta && saved.withBundles && saved.unity==3 && saved.level==9 && saved.theme=="dark" && saved.webp==2 && saved.webpMethod==0 && saved.webpQuality==97 && !saved.audioEnabled && saved.audioQuality==2 && saved.deltaWorkers==0 && saved.deltaDirect,"saved values");
             foreach(var name in new[]{"Unity","MV"}) {
                 Console.WriteLine("Queue: "+name);
                 var root=Path.Combine(Library.Base,"fixtures",name);
@@ -183,8 +183,8 @@ class PickerTests {
                     Check(bundles.Checked,"Bundle reset");bundles.Checked=true;
                 }
                 if(page=="RPG Maker") {
-                    var w=(Pick)d.Controls["WebP"];
-                    var m=(NumericUpDown)d.Controls["WebPMethod"];var q=(NumericUpDown)d.Controls["WebPQuality"];
+                    var w=(Pick)d.Controls.Find("WebP",true).Single();
+                    var m=(NumericUpDown)d.Controls.Find("WebPMethod",true).Single();var q=(NumericUpDown)d.Controls.Find("WebPQuality",true).Single();
                     Check(w.SelectedIndex==1 && m.Enabled && q.Enabled && m.Value==6 && q.Value==92,"WebP defaults");
                     for(int i=0;i<=2;i++){await Choose(w,i);Check(m.Enabled==(i>0) && q.Enabled==(i>0),"WebP toggle");}
                     m.Value=0;q.Value=97;Button(d,"重置此页").PerformClick();

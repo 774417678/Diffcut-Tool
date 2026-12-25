@@ -33,7 +33,7 @@ class ExportTests(unittest.TestCase):
         self.key = bytes(range(16))
         (self.web/'data/System.json').write_text(json.dumps({'encryptionKey':self.key.hex()}))
         for name in ('a', 'b'):
-            im = Image.new('RGBA',(256,256),(30,80,90,222))
+            im = Image.new('RGBA',(512,512),(30,80,90,222))
             if name=='b':im.putpixel((2,3),(154,10,180,0))
             p = self.pic/(name+'.png')
             im.save(p,compress_level=0)
@@ -78,6 +78,47 @@ class ExportTests(unittest.TestCase):
         with Image.open(full/'www/img/pictures/c.png') as im,Image.open(kept/'www/img/pictures/c.png') as packed:
             self.assertEqual((im.format,packed.format),('PNG','WEBP'))
             self.assertEqual(im.convert('RGBA').tobytes(),packed.convert('RGBA').tobytes())
+
+    def test_import_embedded_delta(self):
+        d.build(self.src,'MV',self.cut,shared=False,exe='Game.exe')
+        js=self.cut/'www/js'
+        loader=js/'cgt-delta.js'
+        original=loader.read_bytes()
+        loader.write_bytes(original+b'// custom')
+        self.assertFalse(d.import_loader(self.cut,'MV')['shared'])
+        self.assertEqual(loader.read_bytes(),original+b'// custom')
+        loader.write_bytes(original)
+        extra=js/'cgt-png/extra.js'
+        extra.write_bytes(b'custom')
+        self.assertFalse(d.import_loader(self.cut,'MV')['shared'])
+        self.assertTrue(extra.exists())
+        extra.unlink()
+        for text in [loader, js/'cgt-png/LICENSE', js/'cgt-png/png.js']:
+            text.write_bytes(text.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+        self.assertTrue(d.import_loader(self.cut,'MV')['shared'])
+        self.assertFalse(loader.exists() or (js/'cgt-png').exists() or (js/d.PNG_ADDON).exists())
+        self.assertFalse(d.import_loader(self.cut,'MV')['shared'])
+        dest=self.export('keep',True)
+        self.assertEqual((dest/'www/js/cgt-delta.js').read_bytes(),original)
+
+    def test_import_delta_runtime_reuse(self):
+        for name in nw.REQUIRED-{'nw.exe'}:
+            (self.src/name).write_bytes(name.encode())
+        d.build(self.src,'MV',self.cut,shared=False,exe='Game.exe')
+        for number in (1,2):
+            work=self.base/('.dt-%016x'%number)
+            stage=work/'out'
+            (self.cache/work.name).mkdir(parents=True)
+            shutil.copytree(self.cut,stage)
+            with patch.dict(d.os.environ,DIFFCUT_STAGE=str(work)):
+                result=d.import_delta(stage,'MV','Game.exe')
+            self.assertTrue(result['shared'])
+            self.assertEqual(result['added']>0,number==1)
+            self.assertTrue((stage/d.EXTERNAL_MARKER).is_file())
+            self.assertFalse((stage/'Game.exe').exists())
+            nw.manage(stage,result['key'],rollback=True)
+            self.assertEqual((stage/'Game.exe').read_bytes(),b'entry')
+        self.assertTrue((self.cut/'Game.exe').is_file())
 
     def test_dctool_still_bundles_runtime_and_reexports(self):
         for name in nw.REQUIRED-{'nw.exe'}:(self.src/name).write_bytes(name.encode())

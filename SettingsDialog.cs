@@ -19,7 +19,7 @@ internal sealed class SettingsDialog : Form {
     readonly Timer watch=new Timer { Interval=1500 };
     readonly string[] modes={"system","light","dark"};
     readonly string[] names={"启动器","RPG Maker","Unity","RPG 音频","性能"};
-    readonly string[] tips={"界面与游戏库","MV / MZ  ·  图片压缩","UnityFS  ·  容器与纹理","MV / MZ  ·  音频压缩","运行性能"};
+    readonly string[] tips={"界面与游戏库","RPG Maker  ·  图片差分","UnityFS  ·  容器与纹理","MV / MZ  ·  音频压缩","运行性能"};
     readonly Font heading=Ink.Type(21,true), small=Ink.Type(13);
     TileButton browse, resetPath, compression;
     bool compressionExpanded;
@@ -144,7 +144,7 @@ internal sealed class SettingsDialog : Form {
     void SaveSettings() {
         try {
             var next=new StoragePaths {game=path.Text,theme=modes[theme.SelectedIndex],updates=updates.Checked,doubleClick=twice.Checked,
-                share=shared.Checked,level=Presets.Levels[level.SelectedIndex],workers=(int)workers.Value,deltaWorkers=deltaWorkers.SelectedIndex,deltaDirect=deltaDirect.Checked,
+                share=shared.Checked,rgssDelta=false,level=Presets.Levels[level.SelectedIndex],workers=(int)workers.Value,deltaWorkers=deltaWorkers.SelectedIndex,deltaDirect=deltaDirect.Checked,
                 webp=webp.SelectedIndex,webpMethod=(int)method.Value,webpQuality=(int)webQuality.Value,
                 audioEnabled=audioEnabled.Checked,audioQuality=audioQuality.SelectedIndex+1,
                 unity=unity.SelectedIndex,withBundles=withBundles.Checked,quality=(int)quality.Value,threads=(int)threads.Value};

@@ -25,6 +25,10 @@ public partial class Library {
         var game=ResolveDirectGame(directory??Environment.CurrentDirectory,entry);
         bool rpg=game.engine=="MV" || game.engine=="MZ";
         if(dictionary!=null && (!rpg || game.kind=="RVF"))throw new IOException("译表参数仅支持普通 RPG Maker MV/MZ 启动方式。");
+        if(game.kind=="RGSS") {
+            RunWorker("rpg/delta.py",new {action="rgss-launch",root=game.Root,exe=Path.GetFileName(game.exe)},null).GetAwaiter().GetResult();
+            return 0;
+        }
         string key=null;
         if(game.Shared) {
             key=game.RuntimeKey();

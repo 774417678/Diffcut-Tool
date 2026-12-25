@@ -7,19 +7,22 @@ using System.Windows.Forms;
 internal sealed class ExportDialog : Form {
     readonly RadioButton full, migrate;
     readonly CheckBox saves;
-    readonly bool processed, rpg;
-    internal string Mode { get { return !processed ? "copy" : full.Checked ? "full" : migrate!=null && migrate.Checked ? "dctool" : "keep"; } }
+    readonly bool processed, rpg, rgss;
+    internal string Mode { get { return rgss ? "full" : !processed ? "copy" : full.Checked ? "full" : migrate!=null && migrate.Checked ? "dctool" : "keep"; } }
     internal bool IncludeSaves { get { return !rpg || saves.Checked; } }
     internal ExportDialog(Game game, Ink ink) {
         Text="导出游戏"; Name="ExportDialog"; StartPosition=FormStartPosition.CenterParent;
         FormBorderStyle=FormBorderStyle.FixedDialog; MinimizeBox=MaximizeBox=false;
         AutoScaleMode=AutoScaleMode.None; Font=Ink.Type(14);
+        rgss=game.kind=="RGSS";
         rpg=(game.engine=="MV" || game.engine=="MZ") && game.kind!="RVF";
         processed=rpg && (game.Shared || game.ProcessedRpg || game.Has(".diffcut-nw.json"));
         int height=processed?478:rpg?258:218;
         ClientSize=new Size(590,height);
         Note(game.engine+"   /   "+game.name,20,"accent");
-        if(processed) {
+        if(rgss) {
+            Note("还原 RGSS 资源并导出独立运行版，包含本地存档。",60,"dim");
+        } else if(processed) {
             Note("以下方式均包含游戏运行库（NW.js），无需另外复制公共库。",50,"accent");
             migrate=new RadioButton { Text="DCTool 版  ·  保留裁剪，不带差分加载组件",Name="DCTool",Enabled=game.HasDelta };
             Add(migrate,26,86,530,28);

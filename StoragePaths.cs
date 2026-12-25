@@ -15,6 +15,7 @@ public sealed class StoragePaths {
     public int level { get; set; }
     public int workers { get; set; }
     public int deltaWorkers { get; set; }
+    public bool rgssDelta { get; set; }
     public bool deltaDirect { get; set; }
     public int webp { get; set; }
     public int webpMethod { get; set; }
@@ -93,7 +94,7 @@ public sealed class StoragePaths {
         try {
             Normalize();
             File.WriteAllText(temp, Json.Serialize(new { game=Portable(Games), theme, updates, doubleClick,
-                level, workers, deltaWorkers, deltaDirect, share, webp, webpMethod, webpQuality, audioEnabled, audioQuality, unity, withBundles, quality, threads }));
+                level, workers, deltaWorkers, deltaDirect, rgssDelta, share, webp, webpMethod, webpQuality, audioEnabled, audioQuality, unity, withBundles, quality, threads }));
             if (File.Exists(Settings)) File.Replace(temp, Settings, null);
             else File.Move(temp, Settings);
         } finally { if (File.Exists(temp)) File.Delete(temp); }

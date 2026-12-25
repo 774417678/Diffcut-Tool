@@ -12,6 +12,8 @@
 *.rvf
 *.cgtd
 /app/rpg/cgt-png-native.node
+/app/rpg/diff-native.dll
+/app/rpg/deflate.dll
 *.rpgsave
 *.rmmzsave
 __pycache__/

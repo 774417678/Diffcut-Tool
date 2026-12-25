@@ -1,11 +1,11 @@
 """MV/MZ loose-file image deltas. Build in a unique sibling, never mutate input."""
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import nullcontext
 import hashlib, io, json, os, re, shutil, stat, sys, uuid
 import base64, subprocess, tempfile, zlib
-from collections import Counter, OrderedDict
-from threading import Lock
-import numpy as np
+from collections import Counter, deque
+import image_pipeline as pipeline
 from PIL import Image
 import pixels, codec, translation
 
@@ -27,7 +27,7 @@ def walk(folder, images, directories, in_save=False):
 PNG_START=b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR'
 MV_HEADER=bytes.fromhex('5250474d560000000003010000000000')
 
-def rgba(path):
+def _read_image(path,fast,analyze):
     buf=path.read_bytes();prefix=''
     if buf.startswith(MV_HEADER):
         prefix=buf[:32].hex()
@@ -38,38 +38,76 @@ def rgba(path):
         if im.is_animated or im.info.get('exif'):raise ValueError('preserve metadata')
         # pngjs clears hidden RGB for these transparency keys while Pillow retains it.
         if im.mode in ('L','RGB') and 'transparency' in im.info:raise ValueError('preserve color-key transparency')
-        result=im.convert('RGBA');pos=8;colors=[]
+        pos=8;colors=[]
         while pos+12<=len(buf):
             n=int.from_bytes(buf[pos:pos+4],'big');tag=buf[pos+4:pos+8]
             if tag==b'IDAT':break
             if tag in (b'iCCP',b'gAMA',b'cHRM',b'sRGB',b'cICP'):colors.append(buf[pos:pos+12+n])
             pos+=12+n
-        result.info['cgt_color']=b''.join(colors)
-        result.info['cgt_prefix']=prefix
-        return result
+        raw,features=pixels.analyze_png(buf,*im.size,analyze) if fast else (None,None)
+        if raw is None:
+            raw = im.convert('RGBA').tobytes()
+        metadata = dict(color=b''.join(colors), prefix=prefix, info=im.info.copy())
+        return pipeline.Frame(im.size, raw, metadata, features)
 
-def feature(path):
-    try:im=rgba(path)
-    except (ValueError,OSError,Image.DecompressionBombError):return None
-    sm=im.resize((9,8),Image.Resampling.LANCZOS)
-    gray=np.asarray(Image.alpha_composite(Image.new('RGBA',(9,8),(127,127,127,255)),sm).convert('L'))
-    dh=int.from_bytes(np.packbits(gray[:,1:]>gray[:,:-1]).tobytes(),'big')
-    w,h=im.size
-    sample=np.asarray(im).view('<u4')[::max(1,h//48),::max(1,w//48),0].copy()
-    return dict(width=w,height=h,dhash=dh,sample=sample)
 
-def plan(paths,pool):
-    index=pixels.CandidateIndex(6);refs={};pairs=[];skips=0
-    for i,r in enumerate(pool.map(lambda p:feature(p),paths)):
-        if not r:skips+=1;continue
-        near=index.query(r,16)
-        if near:
-            distance,j=min((np.count_nonzero(r['sample']!=refs[j]),j) for j in near)
-            if distance<=0.6*r['sample'].size:
-                pairs.append((paths[i],paths[j]));continue
-        refs[i]=r['sample'];index.add(i,r)
-    print('候选配对',len(pairs),'保留特殊格式或超大图片',skips,flush=True)
-    return pairs
+def rgba(path, fast=False):
+    frame = _read_image(path, fast, False)
+    image = frame.image()
+    image.info.update(frame.metadata['info'])
+    image.info.update(cgt_color=frame.metadata['color'], cgt_prefix=frame.metadata['prefix'])
+    if fast:
+        image.info['cgt_raw'] = frame.raw
+    return image
+
+
+def feature(path, keep_pixels=False):
+    try:
+        frame = _read_image(path, keep_pixels, keep_pixels)
+    except (ValueError, OSError, Image.DecompressionBombError):
+        return None
+    record = pipeline.describe(frame, keep_pixels)
+    if keep_pixels:
+        metadata = record.pop('metadata')
+        record.update(color=metadata['color'], prefix=metadata['prefix'])
+    return record
+
+
+def plan(paths, pool, on_pair=None, window=8, on_base=None, duplicates=None):
+    def analyze(path):
+        return feature(path, on_pair is not None or on_base is not None)
+
+    records = pipeline.ordered_map(pool, analyze, paths, window, duplicates)
+    return pipeline.match(paths, records, on_pair, on_base)
+
+
+class RPGImages(pipeline.ImageAdapter):
+    def __init__(self, root, web, stage):
+        self.root = root
+        self.web = web
+        self.stage = stage
+
+    def plan(self, paths, pool, on_pair, window, on_base, duplicates):
+        return plan(paths, pool, on_pair, window, on_base, duplicates)
+
+    def decode(self, path):
+        return _read_image(path, True, False)
+
+    def prepare(self, path, base, record):
+        color = base64.b64encode(record['color']).decode('ascii')
+        limit = path.stat().st_size - len(color) - 513
+        member = dict(name=path.relative_to(self.web).as_posix(),
+                      base=base.relative_to(self.web).as_posix(),
+                      width=record['width'], height=record['height'],
+                      color=color, prefix=record['prefix'])
+        return limit, member
+
+    def write(self, path, payload):
+        output = self.stage / path.relative_to(self.root)
+        with output.open('xb') as stream:
+            stream.write(payload)
+        return output.read_bytes()
+
 
 def guard_empty_slot(web):
     # This specific plugin draws slot 1 unconditionally even on a fresh install.
@@ -99,31 +137,74 @@ def image_key(web):
     except (OSError,ValueError):pass
     return None
 
+def _available_memory():
+    if os.name=='nt':
+        import ctypes
+        # MEMORYSTATUSEX starts with two DWORDs followed by eight-byte fields.
+        status=(ctypes.c_uint64*8)()
+        status[0]=ctypes.sizeof(status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return status[2]
+    return 2<<30
+
+def _webp_workers(limit,largest,available):
+    # Budget for libwebp's intermediate planes, verification and the RGBA source.
+    per_image=(16<<20)+largest*10
+    return max(1,min(limit,os.cpu_count() or limit,available//3//per_image))
+
+def _webp_eligible(path,web,lossy):
+    return not lossy or path.relative_to(web/'img').parts[0].lower() in LOSSY_FOLDERS
+
+def _duplicate_images(sizes,pool,window=16):
+    # Hash only candidates of the same size and format, in source order.
+    counts=Counter(sizes.values())
+    candidates=[p for p,key in sizes.items() if counts[key]>1]
+    def identify(path):
+        with path.open('rb') as stream:
+            return sizes[path],hashlib.file_digest(stream,'sha256').digest()
+    first={}
+    duplicates={}
+    for path,key in zip(candidates,pipeline.ordered_map(pool,identify,candidates,window)):
+        if key in first:duplicates[path]=first[key]
+        else:first[key]=path
+    return duplicates
+
+def _webp_groups(paths,duplicates):
+    groups={}
+    for path in paths:
+        groups.setdefault(duplicates.get(path,path),[]).append(path)
+    return list(groups.values())
+
+def _webp_jobs(pool,convert,groups,parallel):
+    source=iter(groups)
+    active={}
+    while True:
+        while len(active)<2*parallel:
+            group=next(source,None)
+            if group is None:break
+            active[pool.submit(convert,group)]=group
+        if not active:return
+        done,_=wait(active,return_when=FIRST_COMPLETED)
+        for job in done:
+            yield active.pop(job),job.result()
+
 def webp_bytes(p,web,key,lossy,method,quality):
-    if lossy and p.relative_to(web/'img').parts[0].lower() not in LOSSY_FOLDERS:return None
-    try:im=rgba(p)
+    if not _webp_eligible(p,web,lossy):return None
+    try:frame=_read_image(p,True,False)
     except (ValueError,OSError,Image.DecompressionBombError):return None
-    if max(im.size)>16383:return None
-    wrapper=bytes.fromhex(im.info['cgt_prefix'])
+    if max(frame.size)>16383:return None
+    wrapper=bytes.fromhex(frame.metadata['prefix'])
     if wrapper:
         if not key or wrapper!=MV_HEADER+bytes(a^b for a,b in zip(PNG_START,key)):return None
     elif p.suffix.lower()!='.png':return None
     # Preserve embedded profiles. Do not silently discard custom gamma/primaries.
-    meta=im.info
-    if (b'cICP' in meta['cgt_color'] or ('icc_profile' in meta and not meta['icc_profile'])
+    meta=frame.metadata['info']
+    if (b'cICP' in frame.metadata['color'] or ('icc_profile' in meta and not meta['icc_profile'])
             or (not meta.get('icc_profile') and 'srgb' not in meta and
                 (meta.get('gamma',0.45455)!=0.45455 or 'chromaticity' in meta))):return None
-    stream=io.BytesIO()
-    im.save(stream,format='WEBP',lossless=not lossy,quality=quality,method=method,
-            exact=True,alpha_quality=100,icc_profile=meta.get('icc_profile',b''))
-    data=stream.getvalue()
-    if len(data)+(16 if wrapper else 0)>=p.stat().st_size:return None
-    with Image.open(io.BytesIO(data)) as check:
-        if check.format!='WEBP' or check.size!=im.size or check.info.get('icc_profile')!=meta.get('icc_profile'):return None
-        decoded=check.convert('RGBA')
-        if lossy:
-            if decoded.getchannel('A').tobytes()!=im.getchannel('A').tobytes():return None
-        elif decoded.tobytes()!=im.tobytes():return None
+    limit = p.stat().st_size - (16 if wrapper else 0)
+    data = pipeline.encode_webp(frame, lossy, method, quality, meta.get('icc_profile'), limit)
+    if data is None:return None
     if wrapper:data=MV_HEADER+bytes(a^b for a,b in zip(data[:16],key))+data[16:]
     return data
 
@@ -314,25 +395,44 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
     if type(audio) is not int or (audio!=0 and audio not in AUDIO_FLOORS):raise ValueError('无效的音频质量')
     if (type(webp) is not int or webp not in (0,1,2) or type(webp_method) is not int or not 0<=webp_method<=6
             or type(webp_quality) is not int or not 0<=webp_quality<=100):raise ValueError('无效的 WebP 参数')
-    if webp:
-        from PIL import features
-        if not features.check('webp'):raise ValueError('当前 Python 缺少 WebP 编码器')
     if type(level) is not int or level not in (1,3,6,9) or type(workers) is not int or not 1<=workers<=16:
         raise ValueError('无效的图片差分参数')
     root=Path(root).resolve(strict=True);dest=Path(dest).resolve()
+    if engine in ('XP','VX','VX Ace'):
+        import rgss
+        return rgss.build(root,engine,dest,exe,workers,level)
     if engine not in ('MV','MZ'):raise ValueError('仅支持 RPG Maker MV/MZ')
     if os.path.lexists(dest) or root in dest.parents:raise ValueError('请选择独立、未存在的输出目录')
     web=root/'www' if engine=='MV' else root
     js=web/'js';html=(web/'index.html').read_bytes();body=re.search(br'<body\b[^>]*>',html,re.I)
     if not body or not (js/('rpg_core.js' if engine=='MV' else 'rmmz_core.js')).is_file():raise ValueError('不支持的网页结构')
+    guard_webp = (js/'plugins'/'PixiApngAndGif.js').is_file()
+    if not guard_webp and (js/'plugins.js').is_file():
+        plugins=(js/'plugins.js').read_text(encoding='utf-8-sig', errors='replace')
+        try:
+            assignment=re.search(r'\$plugins\s*=\s*',plugins)
+            entries,_=json.JSONDecoder().raw_decode(plugins[assignment.end() if assignment else plugins.index('['):])
+            guard_webp=isinstance(entries,list) and any(isinstance(p,dict) and p.get('status') is True
+                and str(p.get('name')).lower()=='pixiapngandgif' for p in entries)
+        except ValueError:
+            guard_webp=re.search(r'"name"\s*:\s*"PixiApngAndGif"\s*,\s*"status"\s*:\s*true\b', plugins, re.I)
+    if guard_webp:
+        print('检测到 PixiApngAndGif.js，保留 PNG 格式，跳过 WebP 转码。', flush=True)
+        webp=0
+    if webp:
+        from PIL import features
+        if not features.check('webp'):raise ValueError('当前 Python 缺少 WebP 编码器')
     if (root/EXTERNAL_MARKER).exists():raise ValueError('请选择未裁剪的原版游戏')
     if (root/'game.rvf').exists() or any((js/n).exists() for n in ['cgt-index.json','cgt-delta.js','cgt-png',PNG_ADDON,'cgt-webp.json','cgt-audio.json']):raise ValueError('请选择原版游戏')
     # Database may be in a plugin-specific format. Preserve it verbatim.
     directories=[];files=sorted(walk(root,web/'img',directories))
-    paths=[p for p in files if (web/'img') in p.parents
-           and not any(part.lower()=='save' for part in p.relative_to(web/'img').parts[:-1])
-           and p.suffix.lower() in ('.rpgmvp','.png_','.png') and p.stat().st_size>620]
-    paths.sort(key=lambda p:p.as_posix())
+    sizes={}
+    for p in files:
+        if (web/'img') not in p.parents or p.suffix.lower() not in ('.rpgmvp','.png_','.png'):continue
+        if any(part.lower()=='save' for part in p.relative_to(web/'img').parts[:-1]):continue
+        size=p.stat().st_size
+        if size>620:sizes[p]=(p.suffix.lower(),size)
+    paths=sorted(sizes,key=lambda p:p.as_posix())
     if (root/'.diffcut-nw').exists() or (root/'.diffcut-nw.json').exists():raise ValueError('请选择未共享的原版游戏')
     key=None;excluded=set();added=0;reason='未启用共享'
     if shared:
@@ -347,69 +447,81 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
     print('正在分析图片',len(paths),flush=True)
     dest.parent.mkdir(parents=True,exist_ok=True);stage=dest.parent/('.delta-'+uuid.uuid4().hex);stage.mkdir()
     try:
-        output=stage/web.relative_to(root);members=[];replaced=set()
-        base_cache=OrderedDict(); cache_lock=Lock(); cache_bytes=0
-        def reference(path):
-            nonlocal cache_bytes
-            with cache_lock:
-                if path in base_cache:
-                    base_cache.move_to_end(path);return base_cache[path]
-            image=rgba(path);size=image.size;data=image.tobytes()
-            with cache_lock:
-                if path in base_cache:return base_cache[path]
-                while base_cache and cache_bytes+len(data)>128*1024*1024:
-                    cache_bytes-=len(base_cache.popitem(last=False)[1][1])
-                base_cache[path]=(size,data);cache_bytes+=len(data)
-            return size,data
-        def encode(pair):
-            p,base=pair;im=rgba(p);size,ref=reference(base);w,h=im.size
-            if size!=im.size:raise ValueError('图片尺寸已变化')
-            raw=im.tobytes();payload=pixels.encode(ref,raw,w,h,level)
-            color=base64.b64encode(im.info['cgt_color']).decode('ascii')
-            if len(payload)+len(color)+512>=p.stat().st_size:return None
-            q=stage/p.relative_to(root);q.parent.mkdir(parents=True,exist_ok=True)
-            with q.open('xb') as f:f.write(payload)
-            if codec.decode(ref,q.read_bytes(),w,h)!=raw:raise ValueError('像素校验失败')
-            return dict(name=p.relative_to(web).as_posix(),base=base.relative_to(web).as_posix(),width=w,height=h,color=color,prefix=im.info['cgt_prefix']),p
+        output=stage/web.relative_to(root)
+        for folder in directories:
+            if key and folder.relative_to(root).parts[0].lower() in ('locales','swiftshader'):continue
+            (stage/folder.relative_to(root)).mkdir(parents=True,exist_ok=True)
         def copy(p):
-            q=stage/p.relative_to(root);q.parent.mkdir(parents=True,exist_ok=True)
+            q=stage/p.relative_to(root)
+            if key and not q.parent.exists():q.parent.mkdir(parents=True,exist_ok=True)
             with p.open('rb') as a,q.open('xb') as b:shutil.copyfileobj(a,b,1<<20)
             if q.stat().st_size!=p.stat().st_size:raise ValueError('复制失败 '+str(p))
-        print('无损差分 · zlib %d · %d 线程'%(level,workers),flush=True)
-        with ThreadPoolExecutor(workers) as pool:
-            pairs=plan(paths,pool)
-            for i,result in enumerate(pool.map(encode,pairs),1):
-                if result:
-                    m,p=result;members.append(m);replaced.add(p)
-                if i%500==0:print('差分还原校验',i,'/',len(pairs),flush=True)
+        backend='C++' if pixels.native_diff else 'NumPy'
+        decoder='C++ PNG / Pillow' if pixels.native_decode else 'Pillow'
+        encoder='libdeflate' if pixels.native_compress else 'zlib'
+        print(f'图片解码 · {decoder}，无损差分 · {backend}，压缩 · {encoder} {level}，{workers} 线程',flush=True)
+        with ThreadPoolExecutor(workers) as pool, ThreadPoolExecutor(min(workers,3)) as copier:
+            copying = set()
+            copy_jobs = deque()
+
+            def start_copy(path):
+                if path in excluded:
+                    return
+                if len(copy_jobs) >= 4 * workers:
+                    copy_jobs.popleft().result()
+                copying.add(path)
+                copy_jobs.append(copier.submit(copy, path))
+
+            # A base cannot itself become a delta. WebP eligibility, however,
+            # depends on whether any of its candidate deltas actually survived.
+            candidates=set(paths)
+            for p in files:
+                if p not in candidates and not (audio and p.suffix.lower() in AUDIO_EXT):
+                    start_copy(p)
+            duplicates = _duplicate_images(sizes, pool, 2 * workers)
+            members, replaced, image_sizes = pipeline.run(
+                paths, pool, workers, level, duplicates,
+                RPGImages(root, web, stage), start_copy, defer_copy=bool(webp))
             converted=0;saved=0;webp_names=[]
             if webp:
                 imagekey=image_key(web)
                 bases={web/m['base'] for m in members}
-                pending=[p for p in paths if p not in replaced and p not in bases]
+                pending=[p for p in paths if p not in replaced and p not in bases and _webp_eligible(p,web,webp==2)]
+                for p in bases:start_copy(p)
+                groups=_webp_groups(pending,duplicates)
+                largest=max((image_sizes.get(p,0) for p in pending),default=0)
+                parallel=_webp_workers(workers,largest,_available_memory())
                 mode='有损' if webp==2 else '无损'
-                print('WebP %s · 级别 %d · 质量 %d · 保护 %d 张基准图'%(mode,webp_method,webp_quality,len(bases)),flush=True)
-                def convert(p):
+                print(f'WebP {mode} · 级别 {webp_method} · 质量 {webp_quality} · {parallel} 线程 · 保护 {len(bases)} 张基准图',flush=True)
+                def convert(group):
+                    p=group[0]
                     data=webp_bytes(p,web,imagekey,webp==2,webp_method,webp_quality)
                     if data is None:return None
-                    q=stage/p.relative_to(root);q.parent.mkdir(parents=True,exist_ok=True)
-                    with q.open('xb') as f:f.write(data)
-                    if q.read_bytes()!=data:raise ValueError('WebP 写入校验失败')
-                    return p,p.stat().st_size-len(data)
-                for i,result in enumerate(pool.map(convert,pending),1):
-                    if result:
-                        p,gain=result;replaced.add(p);converted+=1;saved+=gain
-                        webp_names.append(p.relative_to(web).as_posix())
-                    if i%100==0:print('WebP 检查',i,'/',len(pending),flush=True)
+                    for path in group:
+                        q=stage/path.relative_to(root)
+                        with q.open('xb') as f:f.write(data)
+                        if q.read_bytes()!=data:raise ValueError('WebP 写入校验失败')
+                    return p.stat().st_size-len(data)
+                with nullcontext(pool) if parallel==workers else ThreadPoolExecutor(parallel) as encoders:
+                    checked=0
+                    for group,gain in _webp_jobs(encoders,convert,groups,parallel):
+                        if gain is None:
+                            for path in group:start_copy(path)
+                        else:
+                            replaced.update(group);converted+=len(group);saved+=gain*len(group)
+                        checked+=len(group)
+                        if checked%100<len(group):print('WebP 检查',checked,'/',len(pending),flush=True)
+                webp_names=[p.relative_to(web).as_posix() for p in pending if p in replaced]
                 print('WebP %s %d 张，额外减少 %.2f MiB'%(mode,converted,saved/1048576),flush=True)
             tracks=audio_saved=0
             if audio:tracks,audio_saved=audio_pass(files,root,web,stage,replaced,audio,workers)
             if not members and not key and not converted and not tracks:raise ValueError('没有可节省空间的资源，未生成副本')
             print('复制基准图、保留的音频、数据库、程序和存档',flush=True)
-            list(pool.map(copy,(p for p in files if p not in replaced and p not in excluded)))
-        for folder in directories:
-            if key and folder.relative_to(root).parts[0].lower() in ('locales','swiftshader'):continue
-            (stage/folder.relative_to(root)).mkdir(parents=True,exist_ok=True)
+            remaining = (p for p in files if p not in replaced and p not in excluded and p not in copying)
+            for _ in pipeline.ordered_map(pool, copy, remaining, 2 * workers):
+                pass
+            for job in copy_jobs:
+                job.result()
         if key:
             (stage/nw_runtime.MARKER).write_text(key,encoding='ascii')
             (stage/nw_runtime.RECEIPT).write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding='utf8')
@@ -478,7 +590,7 @@ def _png_prefix(key):
     return MV_HEADER+bytes(a^b for a,b in zip(PNG_START,key))
 
 
-def _save_png(path,im,prefix=b'',colors=b''):
+def _png_bytes(im,prefix=b'',colors=b''):
     if prefix and (len(prefix)!=32 or not prefix.startswith(MV_HEADER)):raise ValueError('图片封装无效')
     pos=0
     while pos<len(colors):
@@ -491,6 +603,11 @@ def _save_png(path,im,prefix=b'',colors=b''):
     data=buf.getvalue()
     if colors:data=data[:33]+colors+data[33:]
     if prefix:data=prefix+data[16:]
+    return data
+
+
+def _save_png(path,im,prefix=b'',colors=b''):
+    data=_png_bytes(im,prefix,colors)
     path.write_bytes(data)
     check=rgba(path)
     if check.size!=im.size or check.tobytes()!=im.tobytes() or check.info['cgt_prefix']!=prefix.hex():
@@ -602,6 +719,100 @@ def _switch_loader(stage,web,external,index):
         page.write_bytes(html.replace(DELTA_TAG,EXTERNAL_TAG));flag.write_bytes(EXTERNAL_VALUE)
 
 
+# Only run on the launcher's unpublished import copy.
+def import_loader(root,engine):
+    stage=Path(root)
+    if engine not in ('MV','MZ') or (stage/EXTERNAL_MARKER).exists():
+        return dict(ok=True,shared=False)
+    core='rpg_core.js' if engine=='MV' else 'rmmz_core.js'
+    web=stage/'www' if (stage/'www/js'/core).is_file() else stage
+    js=web/'js'
+    try:
+        translation.checked(js/core)
+        translation.checked(HERE/'cgt-png/png.js')
+        def fingerprint(path):
+            data = translation.read(path, 2 << 20)
+            if path.suffix in ('.js', '.txt') or path.name == 'LICENSE':
+                data = data.replace(b'\r\n', b'\n')
+            return hashlib.sha256(data).hexdigest()
+        bundled=fingerprint(HERE/'delta-bridge.js')
+        if bundled!='40afc301f9679ac3b7a9f80cd4edb336bd9277a5f1e8df31faba6a4c4f55ee11':
+            raise ValueError('本机加载器版本未经核验')
+        if fingerprint(js/'cgt-delta.js') not in (bundled,'bb5e11b21f6099bdda5a3d34aad2e7cbea871dc91776bbd4925897a19bc29979'):
+            raise ValueError('未知差分脚本')
+        png=js/'cgt-png'
+        license_name='libdeflate-LICENSE.txt'
+        expected={p.name for p in (HERE/'cgt-png').iterdir() if p.is_file() and p.name not in (PNG_ADDON,license_name)}
+        actual={p.name for p in png.iterdir()}
+        if not expected.issubset(actual) or actual-expected-{PNG_ADDON,license_name}:
+            raise ValueError('PNG 库缺失或含附加文件')
+        for name in expected:
+            if fingerprint(png/name)!=fingerprint(HERE/'cgt-png'/name):
+                raise ValueError('PNG 库校验失败 '+name)
+        if license_name in actual and fingerprint(png/license_name)!='4ad69099cb4374836fd27583d9991e2838cd86b6e4666ab26b2d32582c91e73a':
+            raise ValueError('未知许可文件')
+        native=HERE/'cgt-png'/PNG_ADDON
+        if not native.is_file():
+            native=HERE/PNG_ADDON
+        known_native={'b7bc6cad9b9617edf273eeb3b4ce25229e8284482a22125072c414572eef4a45'}
+        if native.is_file():
+            known_native.add(fingerprint(native))
+        for addon in (js/PNG_ADDON,png/PNG_ADDON):
+            if addon.exists() and fingerprint(addon) not in known_native:
+                raise ValueError('未知 PNG 原生组件')
+        page=translation.read(web/'index.html',4<<20)
+        if page.count(b'cgt-delta.js')!=1 or b'cgt-png' in page or b'diffcut-external-v1' in page:
+            raise ValueError('存在其他加载入口')
+        if page.count(DELTA_TAG)!=1 or EXTERNAL_TAG in page:
+            raise ValueError('差分入口不匹配')
+        index=_metadata(js/'cgt-index.json',128<<20)
+        if not index or not index.get('files'):
+            raise ValueError('缺少差分记录')
+        key=image_key(web)
+        jobs,webps=_image_plan(web,index,_metadata(js/'cgt-webp.json'),key)
+        _validate_or_expand(web,jobs,webps,key,False)
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,OverflowError,zlib.error,Image.DecompressionBombError) as exc:
+        print('保留独立版组件：'+str(exc),flush=True)
+        return dict(ok=True,shared=False)
+    _switch_loader(stage,web,True,index)
+    print('已核验 %d 张差分，使用工具公共解码组件'%len(jobs),flush=True)
+    return dict(ok=True,shared=True)
+
+
+def import_delta(root,engine,entry):
+    import nw_runtime as nw
+    stage=Path(root).resolve(strict=True)
+    work=stage.parent
+    if (stage.name!='out' or not re.fullmatch(r'\.dt-[0-9a-f]{16}',work.name)
+            or work!=Path(os.environ['DIFFCUT_STAGE']).resolve(strict=True)
+            or engine not in ('MV','MZ')):
+        raise ValueError('Invalid import staging directory')
+    nw.directory(stage)
+    if (stage/nw.MARKER).exists() or (stage/nw.RECEIPT).exists():
+        print('检测到现有运行库记录，保留原组件',flush=True)
+        return dict(ok=True,shared=False)
+    if (stage/EXTERNAL_MARKER).exists():
+        core='rpg_core.js' if engine=='MV' else 'rmmz_core.js'
+        web=stage/'www' if (stage/'www/js'/core).is_file() else stage
+        _switch_loader(stage,web,True,_metadata(web/'js/cgt-index.json',128<<20))
+    elif not import_loader(stage,engine)['shared']:
+        return dict(ok=True,shared=False)
+    try:
+        receipt,components,added=nw.prepare(stage,engine,entry,list(walk(stage,stage/'img',[])))
+    except (OSError,ValueError,KeyError,TypeError) as exc:
+        print('保留游戏内 NW.js：'+str(exc),flush=True)
+        return dict(ok=True,shared=False)
+    key=receipt['key']
+    (stage/nw.RECEIPT).write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding='utf8')
+    (stage/nw.MARKER).write_text(key,encoding='ascii')
+    nw.manage(stage,key)
+    removed=sum(path.stat().st_size for path in components)
+    for path in components:
+        path.unlink()
+    print('已分离 NW.js %d 字节，公共库新增 %d 字节'%(removed,added),flush=True)
+    return dict(ok=True,shared=True,key=key,removed=removed,added=added)
+
+
 def _export_rpg(stage,engine,full,entry,external=False):
     import nw_runtime as nw
     core='rpg_core.js' if engine=='MV' else 'rmmz_core.js'
@@ -644,7 +855,8 @@ def export_game(root,engine,dest,mode,entry,include_saves=False,library=None):
     import nw_runtime as nw
     if mode not in ('copy','keep','full','dctool') or type(include_saves) is not bool:raise ValueError('导出选项无效')
     rpg=engine in ('MV','MZ')
-    if not rpg and mode!='copy':raise ValueError('仅 MV/MZ 支持还原')
+    rgss=engine in ('XP','VX','VX Ace') and (Path(root)/'.diffcut-rgss/index.json').is_file()
+    if not rpg and mode!='copy' and not (rgss and mode=='full'):raise ValueError('仅 MV/MZ 支持还原')
     root=Path(root);nw.directory(root);root=root.resolve(strict=True)
     dest=Path(dest);nw.directory(dest.parent)
     if os.path.lexists(dest):raise FileExistsError('目标已存在，未覆盖：'+str(dest))
@@ -669,6 +881,10 @@ def export_game(root,engine,dest,mode,entry,include_saves=False,library=None):
             if target.stat().st_size!=p.stat().st_size:raise ValueError('复制不完整：'+p.name)
         print('导出游戏 · 复制 %d 个文件'%len(files),flush=True)
         with ThreadPoolExecutor(4) as pool:list(pool.map(copy,files))
+        if rgss and mode=='full':
+            import rgss as legacy
+            legacy.expand(stage,[])
+            shutil.rmtree(stage/legacy.MARKER)
         if rpg and mode!='copy':entry=_export_rpg(stage,engine,mode=='full',entry,mode=='dctool')
         if not (stage/entry).is_file():raise ValueError('导出入口缺失')
         if os.path.lexists(dest):raise FileExistsError(dest)
@@ -680,7 +896,18 @@ def export_game(root,engine,dest,mode,entry,include_saves=False,library=None):
 if __name__=='__main__':
     try:
         args=json.loads(sys.stdin.readline().lstrip('\ufeff'))
-        action=export_game if args.pop('action','build')=='export' else build
+        operation=args.pop('action','build')
+        if operation=='build':
+            enabled=args.pop('rgssDelta',False)
+            if args.get('engine') in ('XP','VX Ace') and enabled is not True:
+                print(json.dumps(dict(ok=True,skipped=True)))
+                sys.exit(0)
+        if operation=='import-delta':
+            action=import_delta
+        elif operation=='rgss-launch':
+            from rgss import launch as action
+        else:
+            action=export_game if operation=='export' else build
         print(json.dumps(action(**args),ensure_ascii=False))
     except Exception as exc:
         print(json.dumps(dict(ok=False,error=str(exc)),ensure_ascii=False),file=sys.stderr);sys.exit(1)

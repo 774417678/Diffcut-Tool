@@ -6,16 +6,18 @@ import urllib.request
 import shutil
 import tempfile
 import subprocess
+import sys
 from pathlib import Path
 from PIL import Image, ImageDraw
 
 root = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
+parser.add_argument('--diff-only', action='store_true')
 parser.add_argument('--png-addon-only', type=Path, metavar='OUTPUT', help='Build only the Windows x64 PNG addon')
 opts = parser.parse_args()
 
 
-def build_png_addon(output):
+def build_native(output, source, libraries=()):
     if os.name != 'nt':
         raise SystemExit('The Windows PNG addon must be built on Windows.')
     compiler = shutil.which(os.environ.get('DCTOOL_CXX', 'g++'))
@@ -30,30 +32,48 @@ def build_png_addon(output):
         # Use ASCII relative arguments so the MinGW linker also works when the
         # source tree or output directory has non-ASCII path components.
         stage = Path(tmp)
-        shutil.copyfile(root/'native/png-addon.cpp', stage/'png-addon.cpp')
-        # Source build only. No network operations or extra DLLs at runtime.
-        archive = stage/'libdeflate.tar.gz'
-        local = os.environ.get('DCTOOL_LIBDEFLATE_ARCHIVE')
-        if local:
-            shutil.copyfile(local, archive)
-        else:
-            urllib.request.urlretrieve('https://codeload.github.com/ebiggers/libdeflate/tar.gz/refs/tags/v1.22', archive)
-        if hashlib.sha256(archive.read_bytes()).hexdigest() != '7f343c7bf2ba46e774d8a632bf073235e1fd27723ef0a12a90f8947b7fe851d6':
-            raise ValueError('Unexpected libdeflate v1.22 archive')
-        with tarfile.open(archive) as tar:
-            tar.extractall(stage, filter='data')
-        subprocess.run(['cmake', '-G', 'MinGW Makefiles', '-S', 'libdeflate-1.22', '-B', 'obj',
-                        '-DCMAKE_BUILD_TYPE=Release', '-DLIBDEFLATE_BUILD_SHARED_LIB=OFF',
-                        '-DLIBDEFLATE_BUILD_GZIP=OFF', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5'], cwd=stage, check=True)
-        subprocess.run(['cmake', '--build', 'obj', '--parallel', '4'], cwd=stage, check=True)
+        if source == 'png-addon.cpp':
+            # Source build only. No network operations or extra DLLs at runtime.
+            archive = stage/'libdeflate.tar.gz'
+            local = os.environ.get('DCTOOL_LIBDEFLATE_ARCHIVE')
+            if local:
+                shutil.copyfile(local, archive)
+            else:
+                urllib.request.urlretrieve('https://codeload.github.com/ebiggers/libdeflate/tar.gz/refs/tags/v1.22', archive)
+            if hashlib.sha256(archive.read_bytes()).hexdigest() != '7f343c7bf2ba46e774d8a632bf073235e1fd27723ef0a12a90f8947b7fe851d6':
+                raise ValueError('Unexpected libdeflate v1.22 archive')
+            with tarfile.open(archive) as tar:
+                tar.extractall(stage, filter='data')
+            subprocess.run(['cmake', '-G', 'MinGW Makefiles', '-S', 'libdeflate-1.22', '-B', 'obj',
+                            '-DCMAKE_BUILD_TYPE=Release', '-DLIBDEFLATE_BUILD_SHARED_LIB=OFF',
+                            '-DLIBDEFLATE_BUILD_GZIP=OFF', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5'], cwd=stage, check=True)
+            subprocess.run(['cmake', '--build', 'obj', '--parallel', '4'], cwd=stage, check=True)
+            libraries = ['-Ilibdeflate-1.22', 'obj/libdeflate.a', *libraries]
+        shutil.copyfile(root/'native'/source, stage/source)
         subprocess.run([compiler, '-std=c++17', '-O3', '-shared', '-static', '-s',
-                        'png-addon.cpp', '-Ilibdeflate-1.22', 'obj/libdeflate.a', '-lbcrypt', '-lole32', '-lwindowscodecs', '-luuid',
-                        '-o', 'cgt-png-native.node'], cwd=stage, check=True)
-        shutil.copyfile(stage/'cgt-png-native.node', output)
+                        source, *libraries, '-o', 'module.dll'], cwd=stage, check=True)
+        shutil.copyfile(stage/'module.dll', output)
+
+def build_png_addon(output):
+    build_native(output, 'png-addon.cpp', ['-lbcrypt', '-lole32', '-lwindowscodecs', '-luuid'])
 
 
 if opts.png_addon_only:
     build_png_addon(opts.png_addon_only)
+    raise SystemExit(0)
+library = Path(os.environ.get('DCTOOL_LIBDEFLATE',Path(sys.prefix)/'Library')).resolve()
+runtime = library/'bin/deflate.dll'
+flags = []
+if runtime.is_file():
+    flags = ['-DDCTOOL_DEFLATE', '-I'+str(library/'include'), str(library/'lib/deflate.lib')]
+elif 'DCTOOL_LIBDEFLATE' in os.environ:
+    raise FileNotFoundError(runtime)
+else:
+    print('libdeflate unavailable, building the XOR-only backend')
+build_native(root/'app/rpg/diff-native.dll', 'diff.cpp', flags)
+if flags:
+    shutil.copyfile(runtime,root/'app/rpg/deflate.dll')
+if opts.diff_only:
     raise SystemExit(0)
 build_png_addon(root/'app/rpg/cgt-png/cgt-png-native.node')
 os.chdir(root)

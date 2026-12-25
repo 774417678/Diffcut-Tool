@@ -106,7 +106,7 @@ def _inflate(compressed, expected):
     return raw
 
 
-def decode(base_rgba: bytes, payload: bytes, width: int, height: int) -> bytes:
+def decode(base_rgba: bytes, payload: bytes, width: int, height: int, *, restore=None) -> bytes:
     """Validate dimensions, lengths and both hashes before returning RGBA."""
     length = _size(width, height)
     _bytes(base_rgba, length, "base_rgba")
@@ -140,7 +140,14 @@ def decode(base_rgba: bytes, payload: bytes, width: int, height: int) -> bytes:
         raise ValueError("tiled XOR length exceeds image bounds")
     if body_length > _MAX_BODY or not compressed_length:
         raise ValueError("invalid compressed body length")
-    raw = _inflate(payload[_HEADER.size:], body_length)
+    compressed = payload[_HEADER.size:]
+    if restore is not None:
+        result = restore(base_rgba, width, height, compressed, mode, body_length)
+        if result is not None:
+            if len(result) != length or _digest(result) != target_hash:
+                raise ValueError("target SHA-256 mismatch")
+            return bytes(result)
+    raw = _inflate(compressed, body_length)
     base = np.frombuffer(base_rgba, dtype=np.uint8)
     if mode == _FULL:
         result = np.bitwise_xor(base, np.frombuffer(raw, dtype=np.uint8)).tobytes()
