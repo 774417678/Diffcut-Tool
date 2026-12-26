@@ -25,6 +25,12 @@ class PatchTests : HttpMessageHandler {
         }
         var patch=Patch.Parse(json,v);
         if(patch==null || Patch.Parse(json.Replace("sha256:",""),v)!=null || Patch.Parse(json.Replace("github.com","example.org"),v)!=null || Patch.Parse(json.Replace(UpdateCheck.Current.ToString(),"0.0.0"),v)!=null)throw new Exception("Asset matching");
+        string fullName="Diffcut-Tool-v"+v+"-Windows-x64.zip";
+        string fullAsset=json.Substring(json.IndexOf("[{",StringComparison.Ordinal)+1).TrimEnd('}',']')+"}";
+        fullAsset=fullAsset.Replace("Diffcut-v"+UpdateCheck.Current+"-to-v"+v+".zip",fullName);
+        string both=json.Replace("]}",","+fullAsset+"]}");
+        if(Patch.Parse(both,v).Full || !Patch.Parse(both,v,false).Full || Patch.Parse(json,v,false)!=null)
+            throw new Exception("Full release recovery selection");
         var handler=new PatchTests();
         using(var client=new HttpClient(handler)) {
             if(patch.Download(client,CancellationToken.None).GetAwaiter().GetResult().Length!=3)throw new Exception();

@@ -18,10 +18,10 @@ internal sealed class Patch {
     internal string Url, Digest;
     internal int Size;
 
-    internal static Patch Parse(string json, Version target) {
+    internal static Patch Parse(string json, Version target, bool allowDelta = true) {
         if (target <= UpdateCheck.Current || UpdateCheck.ParseStable(json) != target) return null;
         var info = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(json);
-        return Find(info,target,false) ?? Find(info,target,true);
+        return (allowDelta ? Find(info,target,false) : null) ?? Find(info,target,true);
     }
 
     static Patch Find(Dictionary<string,object> info, Version target, bool full) {
@@ -82,10 +82,11 @@ public partial class Library {
         var token = update.Token;
         try {
             updating=true; Enabled=false; Append("正在查找适用的更新包…");
+            string script = Path.Combine(Base,"update.py");
             Patch patch;
             using (var api = Patch.Client(512*1024, 12)) {
                 var json = await Task.Run(()=>api.GetStringAsync("https://api.github.com/repos/774417678/Diffcut-Tool/releases/latest"));
-                patch = Patch.Parse(json,target);
+                patch = Patch.Parse(json,target,File.Exists(script));
             }
             if (IsDisposed || token.IsCancellationRequested) return;
             if (patch==null) {
@@ -95,8 +96,7 @@ public partial class Library {
             }
             string mode = patch.Full ? "完整包（无匹配增量包）" : "增量包";
             if (MessageBox.Show(this,"下载"+mode+"并重启启动器？\r\nv"+UpdateCheck.Current+" → v"+target+"  ·  "+Math.Ceiling(patch.Size/1024.0)+" KiB\r\n请先退出游戏及其他启动器。不会覆盖游戏库、运行库或设置。",Text,MessageBoxButtons.OKCancel)!=DialogResult.OK) return;
-            string script = Path.Combine(Base,"update.py");
-            if (!File.Exists(Python) || !File.Exists(script)) throw new IOException("缺少更新组件，请修复便携版。");
+            if (!File.Exists(Python)) throw new IOException("缺少便携 Python。请从发布页下载完整包，关闭程序后覆盖安装。");
             Append("正在下载并校验"+mode+"…");
             byte[] bytes;
             using (var client=Patch.Client(patch.Size,patch.Full?600:90)) bytes=await Task.Run(()=>patch.Download(client,token));
@@ -114,7 +114,11 @@ public partial class Library {
                 if (IsDisposed || token.IsCancellationRequested) return;
                 interpreter=Path.Combine(worker,"python.exe");
                 string copied=Path.Combine(worker,"update.py");
-                File.Copy(script,copied);
+                using (var bootstrap=typeof(Patch).Assembly.GetManifestResourceStream("UpdateBootstrap.py")) {
+                    if (bootstrap==null) throw new IOException("主程序缺少完整包安装组件。");
+                    using (var file=new FileStream(copied,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                        bootstrap.CopyTo(file);
+                }
                 script=copied;
             }
             var args = "-I -B \""+script+"\" "+Process.GetCurrentProcess().Id+" \""+path+"\" "+patch.Digest+" "+UpdateCheck.Current+" "+target+(patch.Full?" full \""+Base.TrimEnd('\\')+"\"":"");

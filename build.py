@@ -137,4 +137,4 @@ build_agent()
 sources = ['Program.cs','StoragePaths.cs','UpdateCheck.cs','Announcements.cs','Patch.cs','GameArt.cs','CustomIcon.cs','GameNames.cs','Appearance.cs','LibraryView.cs','SettingsDialog.cs','Folders.cs','DirectoryLabels.cs','QueueWorker.cs','ExportGame.cs','QuickLaunch.cs','DeltaLoaderMaintenance.cs','CompressionRatio.cs','NtfsCompression.cs','LibraryActions.cs','Agent.cs','AgentCli.cs']
 subprocess.run(['C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe','/nologo','/codepage:65001',
                 '/target:winexe','/win32manifest:Launcher.manifest','/win32icon:Game.ico','/optimize+','/resource:Mascot.png,Mascot.png',
-                '/resource:Agent.sha256,Agent.sha256','/resource:AgentIcon.png,AgentPortrait.png','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll',r'/out:app\Diffcut Tool.exe',*sources], check=True)
+                '/resource:Agent.sha256,Agent.sha256','/resource:AgentIcon.png,AgentPortrait.png','/resource:app/update.py,UpdateBootstrap.py','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll',r'/out:app\Diffcut Tool.exe',*sources], check=True)

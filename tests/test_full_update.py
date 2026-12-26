@@ -1,9 +1,10 @@
 import tempfile
 import unittest
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
-from app.update import EXE, FULL_REQUIRED, full_update, sha
+from app import update
+from app.update import EXE, FULL_REQUIRED, full_update, install_full_release, sha
 
 
 class FullUpdateTests(unittest.TestCase):
@@ -21,11 +22,12 @@ class FullUpdateTests(unittest.TestCase):
             p.parent.mkdir(exist_ok=True, parents=True)
             p.write_bytes(data)
 
-    def package(self, extra=None):
+    def package(self, extra=None, worker=None):
         with ZipFile(self.archive, 'w') as z:
             z.mkdir('Diffcut Tool/game')
             for name in sorted(FULL_REQUIRED):
-                z.writestr('Diffcut Tool/'+name, b'new '+name.encode())
+                contents = worker if name == 'update.py' and worker is not None else b'new '+name.encode()
+                z.writestr('Diffcut Tool/'+name, contents)
             if extra:
                 z.writestr('Diffcut Tool/'+extra, b'bad')
 
@@ -62,4 +64,42 @@ class FullUpdateTests(unittest.TestCase):
         self.package()
         with self.assertRaises(ValueError):
             self.apply(digest='0'*64)
+        self.assertEqual(self.inventory(), self.saved)
+
+    def apply_release(self, restart=None, digest=None):
+        install_full_release(self.root, self.archive, digest or sha(self.archive.read_bytes()), '2.8.1', '2.8.2', restart)
+
+    def test_full_release_uses_destination_policy_and_preserves_data(self):
+        name = 'engine/unityfs-container-portable/new-reader.dll'
+        script = Path(update.__file__).read_text(encoding='utf-8') + f'\nALLOWED.add({name!r})\n'
+        self.package(name, worker=script)
+        with self.assertRaisesRegex(ValueError, 'new-reader.dll'):
+            self.apply()
+        self.assertEqual(self.inventory(), self.saved)
+        restarted = []
+        self.apply_release(restarted.append)
+        self.assertEqual(restarted, [self.root/EXE])
+        self.assertEqual((self.root/name).read_bytes(), b'bad')
+        for preserved in ('game/Example/save.dat', 'runtime/nw.exe', 'diffcut-paths.json', 'custom/save.dat'):
+            self.assertEqual((self.root/preserved).read_bytes(), self.saved[preserved])
+
+    def test_full_release_rejects_unverified_or_ambiguous_worker(self):
+        marker = self.root.parent/'worker-ran'
+        worker = f'from pathlib import Path\nPath({str(marker)!r}).touch()\n'
+        self.package(worker=worker)
+        with self.assertRaisesRegex(ValueError, 'SHA-256'):
+            self.apply_release(digest='0'*64)
+        with ZipFile(self.archive, 'a') as bundle:
+            bundle.writestr('Diffcut Tool/UPDATE.py', worker)
+        with self.assertRaisesRegex(ValueError, '一份安装脚本'):
+            self.apply_release()
+        for file_type, body in ((0o120000, worker), (0o100000, ' '*(update.FULL_WORKER_LIMIT+1))):
+            entry = ZipInfo(update.FULL_WORKER)
+            entry.create_system = 3
+            entry.external_attr = file_type << 16
+            with ZipFile(self.archive, 'w') as bundle:
+                bundle.writestr(entry, body)
+            with self.assertRaisesRegex(ValueError, '安装脚本无效'):
+                self.apply_release()
+        self.assertFalse(marker.exists())
         self.assertEqual(self.inventory(), self.saved)

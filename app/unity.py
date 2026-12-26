@@ -61,8 +61,8 @@ if __name__=='__main__':
  else:
   cfg=json.loads(sys.stdin.buffer.readline().decode('utf-8-sig'))
  base=Path(__file__).resolve().parent/'engine'/'unityfs-container-portable'
+ sys.path[:0]=[str(base/'python'/'diffcut_unity'),str(base)]
  if cfg.get('action')=='unity-codecs':
-  sys.path.insert(0,str(base))
   print(json.dumps(probe_codecs(cfg['entries'])))
   sys.exit(0)
  root=Path(cfg['root']).resolve();exe=root/cfg['exe'];data=exe.with_name(exe.stem+'_Data')
@@ -70,7 +70,7 @@ if __name__=='__main__':
  if library and cfg.get('action') in ('unity-play','unity-restore','unity-repack'):
   data=root/'.diffcut-unity'/data.name
  assert exe.parent==root and exe.is_file() and data.is_dir()
- os.chdir(base);sys.path.insert(0,str(base));sys.argv=[str(base/'pack.py'),'--root',str(root),'--yes']
+ os.chdir(base);sys.argv=[str(base/'pack.py'),'--root',str(root),'--yes']
  if cfg.get('dest'):sys.argv.extend(['--dest',cfg['dest']])
  if cfg.get('with_bundles') is True:sys.argv.append('--with-bundles')
  if cfg.get('lzma'):sys.argv.append('--lzma')

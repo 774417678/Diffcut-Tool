@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 import zipfile
+from app.update import full_inventory
 
 project = Path(__file__).resolve().parent
 app = project / 'app'
@@ -14,9 +15,13 @@ for required in ('python/python.exe', 'crunch/crunch_x64.exe', 'pack.py'):
 version = re.search(r'AssemblyVersion\("(\d+\.\d+\.\d+)\.0"\)', (project / 'Program.cs').read_text('utf8'))[1]
 archive = project / f'Diffcut-Tool-v{version}-Windows-x64.zip'
 subprocess.run([sys.executable, project / 'build.py'], check=True)
-for required in ('UnityMount.exe', 'unity-reader.dll', 'liblz4.dll', 'liblzma.dll'):
-    if not (engine / required).is_file():
-        raise FileNotFoundError(engine / required)
+# Keep the Unity extension with the portable Python runtime. Older installers
+# already support adding files to that runtime during a full update.
+unity_extension = ('unity_diff.py', 'unity_mount.py', 'unity_stream.py', 'UnityMount.cs',
+                   'UnityMount.exe', 'unity-reader.dll', 'liblz4.dll', 'liblzma.dll')
+for name in unity_extension:
+    if not (engine / name).is_file():
+        raise FileNotFoundError(engine / name)
 with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=5) as bundle:
     prefix = 'Diffcut Tool/'
     bundle.mkdir(prefix + 'game')
@@ -33,8 +38,11 @@ with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=5) as bun
             if name == 'rpg' and relative.parts[1] not in ('delta.py', 'rgss.py', 'nw_runtime.py', 'nwjs.json', 'codec.py', 'pixels.py', 'image_pipeline.py', 'diff-native.dll', 'deflate.dll', 'libdeflate-LICENSE.txt', 'delta-bridge.js', 'translation-bridge.js', 'translation.py', 'cgt-png'):
                 continue
             assert file.suffix.lower() not in {'.rvf', '.cgtd', '.rgssad', '.rgss3a', '.rmmzsave'}
+            if file.parent == engine and file.name in unity_extension:
+                relative = relative.parent / 'python' / 'diffcut_unity' / relative.name
             bundle.write(file, prefix + relative.as_posix())
 with zipfile.ZipFile(archive) as bundle:
+    full_inventory(bundle)
     if prefix + 'rpg/cgt-png/cgt-png-native.node' not in bundle.namelist() or bundle.testzip() or any(Path(n).name.lower() in {'nw.exe', 'nw.dll', 'node.dll', '.diffcut-nw.json', 'diffcut-paths.json'} for n in bundle.namelist()):
         raise ValueError('Invalid or non-portable release archive')
     sha = hashlib.sha256(archive.read_bytes()).hexdigest()

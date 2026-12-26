@@ -1,6 +1,7 @@
 """Portable Windows patch installer. Run only after the launcher verifies the release digest."""
 import base64
 import ctypes
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -24,6 +25,8 @@ ALLOWED = {EXE, 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'unity.py', 'u
                                'translation.py', 'translation-bridge.js', 'delta-bridge.js', 'cgt-png-native.node')}
 LIMIT = 32 * 1024 * 1024
 FULL_LIMIT = 256 * 1024 * 1024
+FULL_WORKER = 'Diffcut Tool/update.py'
+FULL_WORKER_LIMIT = 256 * 1024
 ENGINE = 'engine/unityfs-container-portable/'
 FULL_REQUIRED = {EXE, 'update.py', 'unity.py', ENGINE+'pack.py', ENGINE+'python/python.exe',
                  'rpg/delta.py', 'rpg/cgt-png/png.js'}
@@ -141,70 +144,100 @@ def full_inventory(bundle):
     return files
 
 
+@contextmanager
+def verified_full_archive(archive, digest):
+    with open(archive, 'rb') as stream:
+        if os.fstat(stream.fileno()).st_size > FULL_LIMIT or hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+            raise ValueError('完整包 SHA-256 校验失败。')
+        with zipfile.ZipFile(stream) as bundle:
+            yield bundle
+
+
+def install_full_release(root, archive, digest, old, new, restart=None):
+    """Run the destination release's inventory and installer after verifying its archive."""
+    validate_versions(old, new)
+    root = Path(root).resolve(strict=True)
+    if not (root/EXE).is_file():
+        raise ValueError('未找到原启动器。')
+    with verified_full_archive(archive, digest) as bundle:
+        matches = [item for item in bundle.infolist() if item.orig_filename.casefold() == FULL_WORKER.casefold()]
+        if len(matches) != 1:
+            raise ValueError('完整包必须包含一份安装脚本。')
+        worker = matches[0]
+        if (worker.orig_filename != FULL_WORKER or not 0 < worker.file_size <= FULL_WORKER_LIMIT or
+            stat.S_IFMT(worker.external_attr >> 16) not in (0, stat.S_IFREG)):
+            raise ValueError('完整包安装脚本无效。')
+        code = compile(bundle.read(worker), FULL_WORKER, 'exec')
+    # The verified release uses the stable full_update contract. Its CLI is not run here.
+    namespace = {'__name__': '_diffcut_release_update', '__file__': FULL_WORKER}
+    exec(code, namespace)
+    install = namespace.get('full_update')
+    if not callable(install):
+        raise ValueError('完整包安装脚本缺少升级入口。')
+    install(root, archive, digest, old, new, restart)
+
+
 def full_update(root, archive, digest, old, new, restart=None):
     validate_versions(old, new)
     root = Path(root).resolve(strict=True)
     if not (root/EXE).is_file():
         raise ValueError('未找到原启动器。')
-    with open(archive, 'rb') as stream:
-        if os.fstat(stream.fileno()).st_size>FULL_LIMIT or hashlib.file_digest(stream,'sha256').hexdigest()!=digest:
-            raise ValueError('完整包 SHA-256 校验失败。')
-        with zipfile.ZipFile(stream) as bundle:
-            files = full_inventory(bundle)
-            work = Path(tempfile.mkdtemp(prefix='.dt-update-', dir=root))
-            plan, changed, dirs = [], [], []
-            try:
-                for i, name in enumerate(sorted(files,key=lambda n: n==EXE)):
-                    target = root/name
-                    for path in (target, *target.parents):
-                        if path==root:
-                            break
-                        if os.path.lexists(path):
-                            attrs=path.lstat()
-                            if (getattr(attrs,'st_file_attributes',0)&1024 or
-                                not (stat.S_ISREG if path==target else stat.S_ISDIR)(attrs.st_mode)):
-                                raise ValueError('不能替换链接或特殊程序路径：'+name)
-                    info = files[name]
-                    staged = work/f'new{i}'
-                    with bundle.open(info) as src, staged.open('xb') as dst:
-                        shutil.copyfileobj(src,dst)
-                    backup = None
-                    if target.exists():
-                        with target.open('rb') as src, staged.open('rb') as dst:
-                            same = target.stat().st_size==info.file_size and hashlib.file_digest(src,'sha256').digest()==hashlib.file_digest(dst,'sha256').digest()
-                        if same:
-                            staged.unlink()
-                            continue
-                        backup = work/f'old{i}'
-                        shutil.copy2(target,backup)
-                    plan.append((target,staged,backup))
-                for target, staged, backup in plan:
-                    parents=[]
-                    for p in target.parents:
-                        if p.exists():
-                            break
-                        parents.append(p)
-                    for p in reversed(parents):
-                        p.mkdir()
-                        dirs.append(p)
-                    os.replace(staged,target)
-                    changed.append((target,backup))
-                if restart:
-                    restart(root/EXE)
-            except Exception:
-                while changed:
-                    target, backup = changed[-1]
-                    if backup:
-                        os.replace(backup,target)
-                    else:
-                        target.unlink()
-                    changed.pop()
-                for p in reversed(dirs):
-                    p.rmdir()
-                raise
-            finally:
-                if not changed or sys.exc_info()[0] is None:
-                    shutil.rmtree(work,ignore_errors=True)
+    with verified_full_archive(archive, digest) as bundle:
+        files = full_inventory(bundle)
+        work = Path(tempfile.mkdtemp(prefix='.dt-update-', dir=root))
+        plan, changed, dirs = [], [], []
+        try:
+            for i, name in enumerate(sorted(files,key=lambda n: n==EXE)):
+                target = root/name
+                for path in (target, *target.parents):
+                    if path==root:
+                        break
+                    if os.path.lexists(path):
+                        attrs=path.lstat()
+                        if (getattr(attrs,'st_file_attributes',0)&1024 or
+                            not (stat.S_ISREG if path==target else stat.S_ISDIR)(attrs.st_mode)):
+                            raise ValueError('不能替换链接或特殊程序路径：'+name)
+                info = files[name]
+                staged = work/f'new{i}'
+                with bundle.open(info) as src, staged.open('xb') as dst:
+                    shutil.copyfileobj(src,dst)
+                backup = None
+                if target.exists():
+                    with target.open('rb') as src, staged.open('rb') as dst:
+                        same = target.stat().st_size==info.file_size and hashlib.file_digest(src,'sha256').digest()==hashlib.file_digest(dst,'sha256').digest()
+                    if same:
+                        staged.unlink()
+                        continue
+                    backup = work/f'old{i}'
+                    shutil.copy2(target,backup)
+                plan.append((target,staged,backup))
+            for target, staged, backup in plan:
+                parents=[]
+                for p in target.parents:
+                    if p.exists():
+                        break
+                    parents.append(p)
+                for p in reversed(parents):
+                    p.mkdir()
+                    dirs.append(p)
+                os.replace(staged,target)
+                changed.append((target,backup))
+            if restart:
+                restart(root/EXE)
+        except Exception:
+            while changed:
+                target, backup = changed[-1]
+                if backup:
+                    os.replace(backup,target)
+                else:
+                    target.unlink()
+                changed.pop()
+            for p in reversed(dirs):
+                p.rmdir()
+            raise
+        finally:
+            if not changed or sys.exc_info()[0] is None:
+                shutil.rmtree(work,ignore_errors=True)
 
 
 def main(pid, archive, digest, old, new, mode=None, install=None):
@@ -225,7 +258,7 @@ def main(pid, archive, digest, old, new, mode=None, install=None):
     def launch(exe):
         subprocess.Popen([str(exe)], cwd=root)
     try:
-        (full_update if mode == 'full' else patch)(root, archive, digest, old, new, launch)
+        (install_full_release if mode == 'full' else patch)(root, archive, digest, old, new, launch)
     finally:
         file = Path(archive)
         if file.parent.resolve() == root and re.fullmatch(r'\.dt-[0-9a-f]{32}\.zip', file.name):
