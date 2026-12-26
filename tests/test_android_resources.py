@@ -10,6 +10,23 @@ import struct
 
 
 class TestMobileResources(unittest.TestCase):
+    def test_response_budget_and_mobile_audio(self):
+        jdk = Path(os.environ.get('DIFFCUT_JDK','E:/application/Android_studio/jbr'))/'bin'
+        javac, java = (jdk / (name+'.exe' if os.name=='nt' else name) for name in ('javac','java'))
+        if not javac.is_file():
+            self.skipTest('Set DIFFCUT_JDK to the Android Studio JBR')
+        tests = Path(__file__).resolve().parent
+        src = tests.parent / 'android/app/src/main/java/io/diffcut/mobile'
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([javac, '-encoding', 'UTF-8', '-d', tmp, src/'FrameResponses.java',
+                            src/'MobileAudioCompat.java', tests/'FrameResponsesTest.java',
+                            tests/'MobileAudioCompatTest.java'], check=True)
+            subprocess.run([java, '-Xmx16m', '-Djava.io.tmpdir='+tmp, '-cp', tmp,
+                            'io.diffcut.mobile.FrameResponsesTest'], check=True, timeout=25)
+            self.assertEqual(list(Path(tmp).glob('dt-frame-*')), [])
+            js = subprocess.check_output([java, '-cp', tmp, 'io.diffcut.mobile.MobileAudioCompatTest'])
+            subprocess.run(['node','-'],input=js,check=True,timeout=10)
+
     def test_runtime_and_color(self):
         jdk = Path(os.environ.get('DIFFCUT_JDK','E:/application/Android_studio/jbr'))/'bin'
         javac, java = jdk / ('javac.exe' if os.name == 'nt' else 'javac'), jdk / ('java.exe' if os.name == 'nt' else 'java')

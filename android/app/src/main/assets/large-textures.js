@@ -4,7 +4,10 @@
     if (!window.PIXI) return;
     var limits = new WeakMap(), logged = false;
     function fit(gl, source) {
-        if (!(source instanceof HTMLImageElement || source instanceof HTMLCanvasElement)) return source;
+        // PIXI 5 ImageResource can pass a decoded bitmap instead of the DOM image.
+        if (!(source instanceof HTMLImageElement || source instanceof HTMLCanvasElement ||
+              (typeof ImageBitmap !== 'undefined' && source instanceof ImageBitmap) ||
+              (typeof OffscreenCanvas !== 'undefined' && source instanceof OffscreenCanvas))) return source;
         var w = source.naturalWidth || source.width, h = source.naturalHeight || source.height;
         var limit = limits.get(gl);
         if (!limit) {

@@ -3,7 +3,7 @@
 
 // The platform Bitmap encoder can discard RGB at alpha=0. Preserve those bytes too.
 JNIEXPORT jbyteArray JNICALL Java_io_diffcut_mobile_CutImage_encodeExact(
-        JNIEnv *env, jclass clazz, jbyteArray rgba, jint w, jint h, jint limit) {
+        JNIEnv *env, jclass clazz, jbyteArray rgba, jint w, jint h, jint limit, jint level) {
     (void)clazz;
     if (!rgba || w < 1 || h < 1 || w > 16383 || h > 16383 || w*h > 4194304 ||
         (*env)->GetArrayLength(env,rgba) != 4*w*h || limit <= 0) return NULL;
@@ -12,7 +12,8 @@ JNIEXPORT jbyteArray JNICALL Java_io_diffcut_mobile_CutImage_encodeExact(
     if (!WebPConfigInit(&cfg) || !WebPPictureInit(&pic)) return NULL;
     cfg.lossless = 1;
     cfg.exact = 1;
-    cfg.method = 6;
+    // Search effort only: lossless + exact and the independent pixel check stay on.
+    cfg.method = level == 9 ? 6 : level == 6 ? 4 : level == 3 ? 2 : 0;
     cfg.quality = 92;
     if (!WebPValidateConfig(&cfg)) return NULL;
     pic.width = w;

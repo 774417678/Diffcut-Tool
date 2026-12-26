@@ -9,6 +9,7 @@ import java.util.regex.*;
 /** Private HTTPS origin. Never fall through to a network or external URI handler. */
 final class GameClient extends WebViewClient {
     private final String host;
+    private final boolean embedded;
     private final String workerSources;
     private final GameTree tree;
     private static final Pattern RANGE=Pattern.compile("bytes=(\\d*)-(\\d*)");
@@ -16,6 +17,7 @@ final class GameClient extends WebViewClient {
     private final byte[] translation;
     private final byte[] saveScript;
     private final byte[] toolsScript;
+    volatile boolean clickToMove=true;
     GameClient(GameTree tree,String host,android.content.res.AssetManager assets) throws Exception {
         this(tree,host,assets,false,false);
     }
@@ -25,23 +27,50 @@ final class GameClient extends WebViewClient {
     GameClient(GameTree tree,String host,android.content.res.AssetManager assets,boolean linkSaves,boolean tools) throws Exception {
         this(tree,host,assets,linkSaves,tools,MainActivity.DEFAULT_DELTA_WORKERS,false,true);
     }
-    private final byte[] direct, largeTextures;
+    private final byte[] direct, largeTextures, renderer, database;
+    private Runnable onRendererGone;
+    void onRendererGone(Runnable callback) { onRendererGone=callback; }
+
+    @Override public boolean onRenderProcessGone(WebView view,RenderProcessGoneDetail detail) {
+        if(onRendererGone==null) return false;
+        onRendererGone.run();
+        return true;
+    }
     private static final String RGBA="__diffcut/rgba/";
     GameClient(GameTree tree,String host,android.content.res.AssetManager assets,boolean linkSaves,boolean tools,int workers,boolean rgba,boolean large) throws Exception {
+        this(tree,host,assets,linkSaves,tools,workers,rgba,large,false);
+    }
+    GameClient(GameTree tree,String host,android.content.res.AssetManager assets,boolean linkSaves,boolean tools,int workers,boolean rgba,boolean large,boolean canvas) throws Exception {
         this.tree=tree; this.host=host;
+        embedded=host.endsWith(".localhost");
         saveScript=linkSaves?asset(assets,"linked-saves.js"):null;
         toolsScript=tools?asset(assets,"game-tools.js"):null;
         // MZ loads the same file once as a script and once as a dedicated Worker.
         // Only this game's exact decoder URL is added, not self, other games or remote origins.
         workerSources="MZ".equals(tree.engine)?"blob: https://"+host+"/js/libs/vorbisdecoder.js":"blob:";
         images=tree.delta?new DeltaImages(tree,workers):null;
+        videoScript=embedded?null:asset(assets,"offline-video.js");
         translation=asset(assets,"translation.js");
         boolean mv="MV".equals(tree.engine);
+        database=embedded && mv?asset(assets,"mv-database.js"):null;
+        renderer=new String(asset(assets,"renderer.js"),java.nio.charset.StandardCharsets.UTF_8)
+            .replace("__MV__",Boolean.toString(mv)).replace("__CANVAS__",Boolean.toString(canvas && mv))
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
         atlas=large && mv?asset(assets,"mv-atlas.js"):null;
         largeTextures=large?asset(assets,"large-textures.js"):null;
-        direct=rgba && images!=null && mv?asset(assets,"mv-delta-direct.js"):null;
+        direct=rgba && images!=null?asset(assets,"mv-delta-direct.js"):null;
     }
     private final byte[] atlas;
+    private final byte[] videoScript;
+    private final Set<String> videos = new LinkedHashSet<>();
+
+    synchronized String[] recentVideos() { return videos.toArray(new String[0]); }
+
+    private synchronized void rememberVideo(String path) {
+        videos.remove(path);
+        videos.add(path);
+        if (videos.size() > 32) videos.remove(videos.iterator().next());
+    }
     private static byte[] asset(android.content.res.AssetManager assets,String name) throws IOException {
         try(InputStream in=assets.open(name); ByteArrayOutputStream bytes=new ByteArrayOutputStream()) {
             byte[] buf=new byte[4096]; int n;
@@ -50,11 +79,21 @@ final class GameClient extends WebViewClient {
         }
     }
     private byte[] replacement(String path) throws IOException {
-        if((saveScript!=null||toolsScript!=null) && path.equalsIgnoreCase("MV".equals(tree.engine)?"js/rpg_managers.js":"js/rmmz_managers.js")) {
+        if(path.equalsIgnoreCase("MV".equals(tree.engine)?"js/rpg_managers.js":"js/rmmz_managers.js")) {
             byte[] source=DeltaImages.read(tree,path,4*1024*1024);
             if(saveScript!=null) source=append(source,saveScript);
             if(toolsScript!=null) source=append(source,toolsScript);
+            if(database!=null) source=append(source,database);
             return source;
+        }
+        // Install after Scene_Map is defined, before plugins take aliases to it.
+        if(toolsScript!=null && path.equalsIgnoreCase("MV".equals(tree.engine)?"js/rpg_scenes.js":"js/rmmz_scenes.js")) {
+            long size=tree.size(path);
+            if(size>=0 && size<=4*1024*1024) {
+                byte[] source=DeltaImages.read(tree,path,4*1024*1024);
+                String setup="if(window.DiffcutTools && DiffcutTools.installClickToMove) DiffcutTools.installClickToMove("+clickToMove+");";
+                return append(source,setup.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
         }
         if(saveScript!=null && "MV".equals(tree.engine) && path.equalsIgnoreCase("js/plugins/Drill_CoreOfGlobalSave.js")) {
             byte[] source=DeltaImages.read(tree,path,2*1024*1024);
@@ -73,15 +112,33 @@ final class GameClient extends WebViewClient {
             }
             return html;
         }
-        if((largeTextures!=null || direct!=null) && path.equalsIgnoreCase("MV".equals(tree.engine)?"js/rpg_core.js":"js/rmmz_core.js")
+        if(path.equalsIgnoreCase("MV".equals(tree.engine)?"js/rpg_core.js":"js/rmmz_core.js")
                 && tree.size(path)>=0 && tree.size(path)<=4*1024*1024) {
             byte[] patched=DeltaImages.read(tree,path,4*1024*1024);
+            patched=append(patched,renderer);
+            if(videoScript!=null) patched=append(patched,videoScript);
             if(atlas!=null) patched=append(patched,atlas);
             if(largeTextures!=null) patched=append(patched,largeTextures);
             return direct==null?patched:append(patched,direct);
         }
+        // Mobile MV requests M4A even when the resource resolver supplies OGG.
+        // Patch only the known unsafe lookup, never the game file or unrelated plugins.
+        if("MV".equals(tree.engine) && path.equalsIgnoreCase("js/plugins/ParallelBgs.js")
+                && tree.exists(path) && tree.size(path)<=1024*1024) {
+            return MobileAudioCompat.parallelBgs(DeltaImages.read(tree,path,1024*1024));
+        }
+        // The MV editor can serialize an unconfigured profile list as an empty string.
+        if("MV".equals(tree.engine) && path.equalsIgnoreCase("js/plugins/Hshan_MultipleLineProfile.js") && tree.exists(path)) {
+            byte[] source=DeltaImages.read(tree,path,1024*1024);
+            String js=new String(source,java.nio.charset.StandardCharsets.ISO_8859_1);
+            String site="JSON.parse($.parameters[\"AllActorProfiles\"])";
+            if(js.contains("Hshan.MultipleLineProfile") && js.contains(site))
+                return js.replace(site,"JSON.parse($.parameters[\"AllActorProfiles\"] || '[]')")
+                    .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+            return source;
+        }
         // Fallen's optional PIXI title background requests a desktop-only video on mobile.
-        // Skip only that decorative layer when no native MP4 is packaged; do not redirect story movies.
+        // Resolve this title layer only. Story movies retain their original URLs.
         if(path.equalsIgnoreCase("js/plugins/Drill_TitleVideo.js") && tree.exists(path)
             && !tree.exists("movies/TT02.mp4") && tree.exists("movies/TT02.webm")) {
             byte[] source=DeltaImages.read(tree,path,2*1024*1024);
@@ -89,7 +146,7 @@ final class GameClient extends WebViewClient {
             String js=new String(source,bytes);
             String site="var temp_path = 'movies/'+ temp_data['src'] + temp_suffix;";
             if(js.contains("new Drill_TVi_VideoSprite( data )") && js.indexOf(site)>=0 && js.indexOf(site)==js.lastIndexOf(site))
-                return js.replace(site,site+" if (temp_path === 'movies/TT02.mp4') continue;").getBytes(bytes);
+                return js.replace(site,site+" if (temp_path === 'movies/TT02.mp4') temp_path='movies/TT02.webm';").getBytes(bytes);
             return source;
         }
         // This plugin only positions the desktop NW.js window; it fails before its own guard in WebView.
@@ -106,6 +163,21 @@ final class GameClient extends WebViewClient {
             if(js.contains("Laurus.Text2Frame") && js.contains("process.mainModule.filename") && js.contains("require('fs')")) return new byte[0];
             return source;
         }
+        // This optional fireworks plugin assumes an NW.js-only object shape and
+        // throws during evaluation on Gecko before the title scene can start.
+        // Keep its definitions that execute successfully, but prevent the
+        // optional effect from aborting the whole MV boot sequence.
+        if(path.equalsIgnoreCase("js/plugins/TRP_Particle_ExFireworks.js") && tree.exists(path)) {
+            byte[] source=DeltaImages.read(tree,path,2*1024*1024);
+            byte[] prefix="try {\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] suffix="\n} catch (e) { console.warn('Diffcut skipped optional fireworks plugin', e); }\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] wrapped=new byte[prefix.length+source.length+suffix.length];
+            System.arraycopy(prefix,0,wrapped,0,prefix.length);
+            System.arraycopy(source,0,wrapped,prefix.length,source.length);
+            System.arraycopy(suffix,0,wrapped,prefix.length+source.length,suffix.length);
+            return wrapped;
+        }
+        if(direct!=null && path.equals("__diffcut/frames.json"))return images.directNames();
         if(images!=null && (path.equalsIgnoreCase("js/cgt-delta.js") || path.equalsIgnoreCase("js/plugins/cgt-delta.js"))) return new byte[0];
         if(path.equalsIgnoreCase("js/cgt-mtool.js") && tree.exists(path)) return translation;
         return images==null?null:images.resolve(path);
@@ -130,6 +202,7 @@ final class GameClient extends WebViewClient {
             case "woff": case "woff2": case "ttf": case "otf": return "font/"+ext;
             case "ogg": return "audio/ogg";
             case "m4a": return "audio/mp4";
+            case "mp4": case "m4v": return "video/mp4";
             case "webm": return "video/webm";
             case "html": return "text/html";
             case "css": return "text/css";
@@ -138,8 +211,11 @@ final class GameClient extends WebViewClient {
         }
     }
     @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request) {
-        Uri uri=request.getUrl();
-        if(!local(uri) || !"GET".equals(request.getMethod())) return fail(403);
+        if(!local(request.getUrl()) || !"GET".equals(request.getMethod())) return fail(403);
+        return serve(request.getUrl(),request.getRequestHeaders());
+    }
+
+    WebResourceResponse serve(Uri uri, Map<String,String> requestHeaders) {
         try {
             String path=uri.getPath();
             if(path==null || !path.startsWith("/")) return fail(400);
@@ -152,7 +228,7 @@ final class GameClient extends WebViewClient {
                 h.put("Cache-Control","no-store");
                 h.put("X-Diffcut-Size",raw.size);
                 h.put("Content-Length",Integer.toString(raw.data.length));
-                return new WebResourceResponse("application/octet-stream",null,200,"OK",h,new ByteArrayInputStream(raw.data));
+                return new WebResourceResponse("application/octet-stream",null,200,"OK",h,images.responses.open(raw.data));
             }
             // MV mobile chooses M4A even when a desktop distribution contains only OGG.
             if(path.endsWith(".m4a") && !tree.exists(path)) path=path.substring(0,path.length()-4)+".ogg";
@@ -161,9 +237,13 @@ final class GameClient extends WebViewClient {
             long size=data==null?tree.size(path):data.length, start=0, end=size-1;
             Map<String,String> headers=new HashMap<>();
             headers.put("Cache-Control","no-store");
-            headers.put("Content-Security-Policy","default-src 'self' data: blob:; script-src 'self' blob: 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; worker-src "+workerSources+"; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'");
+            headers.put("Content-Security-Policy","default-src 'self' data: blob:; script-src 'self' blob: 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; worker-src "+(embedded ? workerSources.replace("https://"+host, "http://"+uri.getEncodedAuthority()) : workerSources)+"; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'");
+            if (size > 0 && type(path).startsWith("video/")) {
+                rememberVideo(path);
+                headers.put("X-Diffcut-Video-Length",Long.toString(size));
+            }
             String range=null;
-            for(Map.Entry<String,String> e:request.getRequestHeaders().entrySet())
+            for(Map.Entry<String,String> e:requestHeaders.entrySet())
                 if(e.getKey().equalsIgnoreCase("Range")) range=e.getValue();
             boolean partial=range!=null && size>=0;
             if(partial) {
@@ -174,14 +254,19 @@ final class GameClient extends WebViewClient {
                     start=Long.parseLong(m.group(1));
                     if(!m.group(2).isEmpty()) end=Math.min(end,Long.parseLong(m.group(2)));
                 }
-                if(start>end) return fail(416);
+                if(start>end) {
+                    headers.put("Content-Range","bytes */"+size);
+                    headers.put("Content-Length","0");
+                    return new WebResourceResponse(type(path),null,416,"Range Not Satisfiable",headers,new ByteArrayInputStream(new byte[0]));
+                }
                 headers.put("Content-Range","bytes "+start+"-"+end+"/"+size);
             }
             if(size>=0) {
                 headers.put("Accept-Ranges","bytes");
                 headers.put("Content-Length",Long.toString(end-start+1));
             }
-            InputStream in=data==null?tree.open(path):new ByteArrayInputStream(data);
+            InputStream in=data==null?tree.open(path):
+                images!=null && path.regionMatches(true,0,"img/",0,4)?images.responses.open(data):new ByteArrayInputStream(data);
             try {
                 if(partial) {
                     for(long left=start;left>0;) {

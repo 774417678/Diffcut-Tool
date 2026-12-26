@@ -53,13 +53,13 @@ public final class CutActivity extends Activity {
         SharedPreferences prefs=getSharedPreferences("cut",MODE_PRIVATE);
         threads.setSelection(Math.max(0,Math.min(counts.length-1,prefs.getInt("threads",CutPool.DEFAULT)-1)));
         options.addView(threads);
-        label(options,"差分强度",15,0xff27203b);level=new Spinner(this);
+        label(options,"压缩强度",15,0xff27203b);level=new Spinner(this);
         level.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"9 · 最小优先","6 · 均衡","3 · 较快","1 · 快速"}));
-        level.setSelection(Math.max(0,Math.min(3,prefs.getInt("level",0))));options.addView(level);webp=new CheckBox(this);webp.setText("无损 WebP");webp.setChecked(prefs.getBoolean("webp",true));options.addView(webp);
+        level.setSelection(Math.max(0,Math.min(3,prefs.getInt("level",1))));options.addView(level);webp=new CheckBox(this);webp.setText("无损 WebP");webp.setChecked(prefs.getBoolean("webp",true));options.addView(webp);
         alternate=new CheckBox(this);alternate.setText("另存为 -Delta-Android（保留已有副本）");box.addView(alternate);
         String initial=destination.getText().toString();
         alternate.setOnCheckedChangeListener((v,on)->destination.setText(on?initial.replace("-Delta\n","-Delta-Android\n"):initial));
-        label(box,"跳过已识别的 Windows 运行组件；图片逐像素校验，可能移除图片文字注释。音频和数据库不变。强制读取 PNG 的插件可能不兼容。",13,0xff746d84);
+        label(box,"自动按变化范围选择差分方式。快速档减少 WebP 搜索，最小优先侧重体积。跳过已识别的 Windows 运行组件；图片逐像素校验，可能移除图片文字注释。音频和数据库不变。强制读取 PNG 的插件可能不兼容。",13,0xff746d84);
         bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);box.addView(bar,-1,dp(14));
         status=label(box,"已授权 · 全程离线处理",15,0xff704ab0);
         LinearLayout actions=new LinearLayout(this);box.addView(actions);

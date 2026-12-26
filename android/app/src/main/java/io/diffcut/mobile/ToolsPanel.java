@@ -1,10 +1,9 @@
 package io.diffcut.mobile;
 
-import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
+import android.view.ContextThemeWrapper;
 import android.net.Uri;
 import android.view.View;
-import android.webkit.WebView;
+
 import android.widget.*;
 
 import java.util.ArrayList;
@@ -12,12 +11,14 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /** Native in-game modification panel; game DOM layers cannot cover it. */
-final class ToolsPanel extends ScrollView {
+final class ToolsPanel extends LinearLayout {
     private static final String GAME="if(!window.$gameParty)return encodeURIComponent('尚未进入游戏');";
     private static final String TOOLS="if(!window.DiffcutTools)return encodeURIComponent('修改工具未加载');";
     private final PlayerActivity activity;
-    private final WebView web;
+    private final GameScript web;
     private final TextView status;
+    private final Switch clickToMove;
+    private boolean displayedClickToMove, syncingClickToMove, pendingClickToMove;
     private final LinearLayout body;
     private final List<Integer> mapIds=new ArrayList<>();
     private final List<Integer> allIds=new ArrayList<>();
@@ -25,82 +26,67 @@ final class ToolsPanel extends ScrollView {
     private final EditText mapSearch;
     private final ArrayAdapter<String> mapNames;
 
-    ToolsPanel(PlayerActivity activity,WebView web) {
-        super(activity);
+    ToolsPanel(PlayerActivity activity,GameScript web) {
+        super(new ContextThemeWrapper(activity,android.R.style.Theme_Material_Light_NoActionBar));
         this.activity=activity; this.web=web;
-        GradientDrawable bg=new GradientDrawable();
-        bg.setColor(0xe0181422); bg.setCornerRadius(activity.dp(10)); bg.setStroke(activity.dp(1),0x55ffffff);
-        setBackground(bg);
-        body=new LinearLayout(activity);
-        body.setOrientation(LinearLayout.VERTICAL);
-        int pad=activity.dp(8);
-        body.setPadding(pad,pad,pad,pad);
-        addView(body);
-        TextView header=text("✎ 修改工具 · 拖动移动",0xffffffff);
-        header.setBackgroundColor(0x33ffffff);
-        header.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        header.setPadding(pad,pad,pad,pad);
-        final float[] from=new float[2];
-        final int[] origin=new int[2];
-        header.setOnTouchListener((v,event)->{
-            FrameLayout.LayoutParams params=(FrameLayout.LayoutParams)getLayoutParams();
-            if(params==null) return false;
-            switch(event.getActionMasked()) {
-                case android.view.MotionEvent.ACTION_DOWN:
-                    requestDisallowInterceptTouchEvent(true);
-                    from[0]=event.getRawX(); from[1]=event.getRawY();
-                    origin[0]=params.leftMargin; origin[1]=params.topMargin;
-                    return true;
-                case android.view.MotionEvent.ACTION_MOVE:
-                    View parent=(View)getParent();
-                    if(parent==null) return true;
-                    int left=Math.round(origin[0]+event.getRawX()-from[0]);
-                    int top=Math.round(origin[1]+event.getRawY()-from[1]);
-                    params.leftMargin=Math.max(0,Math.min(Math.max(0,parent.getWidth()-getWidth()),left));
-                    params.topMargin=Math.max(0,Math.min(Math.max(0,parent.getHeight()-getHeight()),top));
-                    setLayoutParams(params);
-                    return true;
-                case android.view.MotionEvent.ACTION_UP:
-                case android.view.MotionEvent.ACTION_CANCEL:
-                    requestDisallowInterceptTouchEvent(false);
-                    return true;
-            }
-            return false;
-        });
-        body.addView(header);
-        status=text("",0xff9fd3ff);
-        status.setPadding(0,0,0,activity.dp(4));
-        body.addView(status);
-        mapNames=new ArrayAdapter<>(activity,android.R.layout.simple_spinner_item,new ArrayList<>());
+        setOrientation(VERTICAL);setPadding(activity.dp(18),activity.dp(8),activity.dp(18),0);
+        setFocusableInTouchMode(true);setDescendantFocusability(FOCUS_BEFORE_DESCENDANTS);
+        status=text("进入游戏后可用",PanelDialog.ACCENT);status.setMinHeight(activity.dp(34));
+        status.setGravity(android.view.Gravity.CENTER_VERTICAL);status.setMaxLines(2);
+        addView(status,-1,-2);
+        ScrollView scroll=new ScrollView(getContext());scroll.setOverScrollMode(OVER_SCROLL_NEVER);
+        addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        body=new LinearLayout(getContext());body.setOrientation(VERTICAL);scroll.addView(body);
+        mapNames=new ArrayAdapter<>(getContext(),android.R.layout.simple_spinner_item,new ArrayList<>());
         mapNames.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+
+        clickToMove=new Switch(getContext());clickToMove.setText("点击后移动");
+        clickToMove.setTextColor(PanelDialog.INK);clickToMove.setEnabled(false);
+        clickToMove.setOnCheckedChangeListener((v,on)->{
+            if(syncingClickToMove)return;
+            pendingClickToMove=true;clickToMove.setEnabled(false);
+            run("DiffcutTools.setClickToMove("+on+")","点击后移动",TOOLS,text->{
+                pendingClickToMove=false;
+                if(!"true".equals(text) && !"false".equals(text)) {
+                    showClickToMove(displayedClickToMove,false);
+                    status.setText("当前场景无法设置点击后移动，请重新打开修改工具");
+                    return;
+                }
+                boolean applied=Boolean.parseBoolean(text);
+                activity.rememberClickToMove(web,applied);
+                showClickToMove(applied,true);
+                status.setText(applied?"已开启点击后移动":"已关闭点击后移动，仍可用方向键或摇杆");
+            });
+        });
+        body.addView(row("地图操作 · 仅影响点击地面寻路",clickToMove));
 
         final EditText gold=input("999999");
         body.addView(row("金钱",gold,
-            button("设置",()->run("$gameParty._gold="+num(gold)+",$gameParty._gold","金钱",GAME))));
+            button("设置金钱",()->run("$gameParty._gold="+num(gold)+",$gameParty._gold","金钱",GAME))));
 
         final EditText speed=input("1");
         final CheckBox noclip=check("穿墙");
         noclip.setOnCheckedChangeListener((b,on)->run("DiffcutTools.setNoclip("+on+")","穿墙",TOOLS));
-        body.addView(row("地图与速度",noclip,speed,
+        body.addView(row("移动与游戏速度",noclip,speed,
             button("应用速度",()->run("DiffcutTools.setSpeed("+num(speed)+")","速度",TOOLS))));
 
-        final Spinner maps=new Spinner(activity);
+        final Spinner maps=new Spinner(getContext());
         maps.setAdapter(mapNames);
         mapSearch=input("");
-        mapSearch.setHint("搜索地图");
+        mapSearch.setHint("输入地图名称");
         mapSearch.addTextChangedListener(new android.text.TextWatcher() {
             public void afterTextChanged(android.text.Editable value) { filterMaps(value.toString()); }
             public void beforeTextChanged(CharSequence value,int start,int count,int after) { }
             public void onTextChanged(CharSequence value,int start,int before,int count) { }
         });
-        body.addView(row("搜索地图",mapSearch));
+        body.addView(row("地图传送",mapSearch));
         body.addView(row("目标地图",maps));
 
         final EditText mapX=input("8"), mapY=input("8");
         body.addView(row("传送坐标 X / Y",mapX,mapY,
             button("传送",()->{
                 if(mapIds.isEmpty()) { status.setText("请先选择地图"); return; }
-                int id=mapIds.get(Math.max(0,maps.getSelectedItemPosition()));
+                int id=mapIds.get(Math.min(mapIds.size()-1,Math.max(0,maps.getSelectedItemPosition())));
                 run("DiffcutTools.teleport("+id+","+num(mapX)+","+num(mapY)+")","传送",GAME);
             })));
         body.addView(row("战斗",
@@ -109,8 +95,20 @@ final class ToolsPanel extends ScrollView {
     }
 
     void reloadMaps() {
+        requestFocus();
         if(web==null) return;
+        if(!pendingClickToMove){
+            clickToMove.setEnabled(false);
+            run("DiffcutTools.getClickToMove()","点击后移动",TOOLS,text->{
+                boolean supported="true".equals(text) || "false".equals(text);
+                showClickToMove(supported?Boolean.parseBoolean(text):displayedClickToMove,supported);
+            });
+        }
         run("JSON.stringify(DiffcutTools.maps())","地图",TOOLS,this::fillMaps);
+    }
+    private void showClickToMove(boolean on,boolean enabled) {
+        syncingClickToMove=true;displayedClickToMove=on;clickToMove.setChecked(on);syncingClickToMove=false;
+        clickToMove.setEnabled(enabled);
     }
     private void fillMaps(String text) {
         if(text==null || text.isEmpty() || text.equals("null")) { status.setText("尚未进入游戏"); return; }
@@ -158,56 +156,53 @@ final class ToolsPanel extends ScrollView {
         return Uri.decode(value);
     }
     private TextView text(String value,int color) {
-        TextView view=new TextView(activity);
+        TextView view=new TextView(getContext());
         view.setText(value);
         view.setTextColor(color);
-        view.setTextSize(12);
+        view.setTextSize(14);
         return view;
     }
     private EditText input(String value) {
-        EditText field=new EditText(activity);
+        EditText field=new EditText(getContext());
         field.setText(value);
-        field.setTextSize(12);
-        field.setSingleLine(true);
+        field.setTextSize(14);
+        field.setSingleLine(true);field.setSelectAllOnFocus(true);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(activity.dp(76),-2);
         lp.setMargins(0,0,activity.dp(4),0);
         field.setLayoutParams(lp);
         return field;
     }
     private Button button(String label,Runnable action) {
-        Button view=new Button(activity);
+        Button view=new Button(getContext());
         view.setText(label);
-        view.setTextSize(12);
+        view.setTextSize(14);
+        view.setBackground(PanelDialog.feedback(getContext(),PanelDialog.TINT));
+        view.setTextColor(PanelDialog.ACCENT);view.setMinHeight(activity.dp(46));
         view.setMinWidth(0); view.setMinimumWidth(0);
         view.setPadding(activity.dp(8),0,activity.dp(8),0);
         view.setOnClickListener(v->action.run());
         return view;
     }
-    private Spinner spinner(String[] items) {
-        Spinner view=new Spinner(activity);
-        ArrayAdapter<String> adapter=new ArrayAdapter<>(activity,android.R.layout.simple_spinner_item,items);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        view.setAdapter(adapter);
-        return view;
-    }
     private CheckBox check(String label) {
-        CheckBox view=new CheckBox(activity);
+        CheckBox view=new CheckBox(getContext());
         view.setText(label);
-        view.setTextColor(Color.WHITE);
-        view.setTextSize(12);
+        view.setTextColor(PanelDialog.INK);view.setPadding(0,0,activity.dp(12),0);
+        view.setTextSize(14);
         return view;
     }
     private LinearLayout row(String label,View... views) {
         LinearLayout box=new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(0,activity.dp(4),0,activity.dp(4));
-        box.addView(text(label,0xbbffffff));
+        TextView heading=text(label,PanelDialog.INK);heading.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        heading.setPadding(0,activity.dp(6),0,activity.dp(4));box.addView(heading);
         LinearLayout line=new LinearLayout(activity);
         line.setOrientation(LinearLayout.HORIZONTAL);
         for(View view:views) {
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
             if(view instanceof CheckBox) lp=new LinearLayout.LayoutParams(-2,-2);
-            line.addView(view,lp);
+            if(line.getChildCount()>0)lp.leftMargin=activity.dp(8);
+            view.setMinimumHeight(activity.dp(46));line.addView(view,lp);
         }
         box.addView(line);
         return box;

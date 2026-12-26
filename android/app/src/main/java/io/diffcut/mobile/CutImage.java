@@ -14,6 +14,11 @@ final class CutImage {
     private CutImage(int w,int h,byte[] pixels,byte[] prefix,byte[] color) {
         this.w=w;this.h=h;this.pixels=pixels;this.prefix=prefix;this.color=color;
     }
+    private DeltaCodec.Base reference;
+    synchronized DeltaCodec.Base reference() {
+        if(reference==null)reference=new DeltaCodec.Base(pixels);
+        return reference;
+    }
     static String hex(byte[] bytes) {
         String digits="0123456789abcdef";StringBuilder s=new StringBuilder();
         for(byte b:bytes)s.append(digits.charAt((b&255)>>4)).append(digits.charAt(b&15));
@@ -77,17 +82,17 @@ final class CutImage {
             return new CutImage(w,h,rgba,prefix,color.toByteArray());
         } finally {image.recycle();}
     }
-    private static native byte[] encodeExact(byte[] pixels,int w,int h,int limit);
+    private static native byte[] encodeExact(byte[] pixels,int w,int h,int limit,int level);
     private static final class Native {
         static {System.loadLibrary("cutwebp");}
-        static byte[] encode(CutImage image,int limit) {
-            return encodeExact(image.pixels,image.w,image.h,limit);
+        static byte[] encode(CutImage image,int limit,int level) {
+            return encodeExact(image.pixels,image.w,image.h,limit,level);
         }
     }
-    byte[] webp(byte[] key,int original) {
+    byte[] webp(byte[] key,int original,int level) {
         byte[] icc=WebpColor.fromPng(color);if(icc==null)return null;
         int extra=prefix.length==0?0:16;
-        byte[] result=Native.encode(this,original-extra);
+        byte[] result=Native.encode(this,original-extra,level);
         if(result==null || result.length<16)return null;
         Bitmap check=bitmap(result,0,result.length,w,h);if(check==null)return null;
         try {

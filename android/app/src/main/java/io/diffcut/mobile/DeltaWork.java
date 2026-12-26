@@ -11,16 +11,26 @@ import java.util.concurrent.Semaphore;
 final class DeltaWork {
     interface Load<T> { T run() throws IOException; }
     private final Semaphore slots;
+    private final int capacity=(int)Math.max(1,Runtime.getRuntime().maxMemory()/(3L<<20));
+    private final Semaphore memory=new Semaphore(capacity,true);
     private final Map<String,FutureTask<?>> pending=new HashMap<>();
 
     DeltaWork(int workers) { slots=new Semaphore(Math.max(1,workers),true); }
 
     <T> T frame(String key,Load<T> load) throws IOException {
+        return frame(key,0,load);
+    }
+    <T> T frame(String key,long bytes,Load<T> load) throws IOException {
+        int permits=(int)Math.min(capacity,Math.max(1,(bytes+1048575)/1048576));
         return once("frame:"+key,()->{
             try { slots.acquire(); }
             catch(InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("CGT: interrupted",e); }
-            try { return load.run(); }
-            finally { slots.release(); }
+            try {
+                try { memory.acquire(permits); }
+                catch(InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("CGT: interrupted",e); }
+                try { return load.run(); }
+                finally { memory.release(permits); }
+            } finally { slots.release(); }
         });
     }
 

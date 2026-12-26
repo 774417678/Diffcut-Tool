@@ -8,6 +8,15 @@ import java.util.zip.*;
 
 /** Decoder for the portable Diffcut RGBA payload. No WebView or Android dependencies. */
 final class DeltaCodec {
+    static final boolean NATIVE=loadNative();
+    private static boolean loadNative() {
+        try { System.loadLibrary("diffcutpng"); return nativeVersion()==1; }
+        catch(LinkageError | SecurityException ignored) { return false; }
+    }
+    private static native int nativeVersion();
+    static native long luma(byte[] pixels,int w,int h);
+    static native byte[] difference(byte[] base,byte[] target,int w,int h,int[] mode);
+    private static native boolean applyXor(byte[] out,byte[] raw,int w,int h,int mode,int size);
     static final int MAX=16*1024*1024; // Mobile working set: at most 4 MP per frame.
     static void check(boolean ok,String reason) throws IOException {
         if(!ok) throw new IOException("CGT: "+reason);
@@ -16,7 +25,7 @@ final class DeltaCodec {
         check(w>0 && h>0 && w<=65536 && h<=65536 && 4L*w*h<=MAX,"dimensions");
         return w*h*4;
     }
-    private static byte[] hash(byte[] b) {
+    static byte[] hash(byte[] b) {
         try { return MessageDigest.getInstance("SHA-256").digest(b); }
         catch(NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
     }
@@ -36,7 +45,7 @@ final class DeltaCodec {
         finally { z.end(); }
     }
     static final class Base {
-        private final byte[] rgba, digest;
+        final byte[] rgba, digest;
         // Takes ownership; reconstructors must never mutate these pixels.
         Base(byte[] rgba) { this.rgba=rgba; digest=hash(rgba); }
         int size() { return rgba.length+digest.length; }
@@ -61,7 +70,9 @@ final class DeltaCodec {
         }
         check(packed>0 && ((mode==0 && body==length) || (mode==1 && body>4 && body<=length+4*tiles+4)),"mode/body");
         byte[] raw=inflate(payload,(int)body), out=base.rgba.clone();
-        if(mode==0) {
+        if(NATIVE) {
+            check(applyXor(out,raw,w,h,mode,(int)body),"invalid XOR body");
+        } else if(mode==0) {
             for(int i=0;i<length;i++) out[i]^=raw[i];
         } else {
             ByteBuffer b=ByteBuffer.wrap(raw,0,(int)body).order(ByteOrder.LITTLE_ENDIAN);

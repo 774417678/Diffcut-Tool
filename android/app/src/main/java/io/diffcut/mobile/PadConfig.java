@@ -8,13 +8,15 @@ import org.json.*;
 
 /** JSON is the backing model: retain extra fields and original coordinate precision on round trip. */
 final class PadConfig {
-    static final int MAX=64;
+    static final int MAX=64, MAX_BYTES=256*1024;
+    static final String GLOBAL="global"; // game IDs are 32 hex digits
+    static final String[] PRESETS={"经典 · 方向摇杆 / A / B / Shift", "扩展 · 经典 + Q / W / Ctrl / Tab", "键盘 · 方向摇杆 / Z / X / C / Shift / 空格"};
     static JSONObject read(InputStream stream) throws Exception {
         if(stream==null) throw new IOException("无法读取文件");
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         byte[] buf=new byte[8192]; int n;
         while((n=stream.read(buf))!=-1) {
-            if(bytes.size()+n>256*1024) throw new IOException("布局不能超过 256 KiB");
+            if(bytes.size()+n>MAX_BYTES) throw new IOException("布局不能超过 256 KiB");
             bytes.write(buf,0,n);
         }
         String s=new String(bytes.toByteArray(),StandardCharsets.UTF_8);
@@ -33,6 +35,13 @@ final class PadConfig {
         JSONObject obj=new JSONObject(parser);
         if(parser.nextClean()!=0) throw new IOException("布局尾部有无效内容");
         validate(obj); return obj;
+    }
+    static String snapshot(JSONObject profile) throws Exception {
+        validate(profile);
+        String json=profile.toString();
+        // Apply the same byte and nesting limits as the import path, so snapshots round-trip.
+        read(new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
+        return json;
     }
     static void number(JSONObject obj,String key,double min,double max,boolean integer) throws JSONException {
         Object value=obj.get(key);
@@ -78,7 +87,14 @@ final class PadConfig {
         return e.put("type","stick").put("maps",new JSONObject().put("up",38).put("down",40).put("left",37).put("right",39))
             .put("deadzone",0.18).put("deadzoneColor","#160c29").put("centerCircle",true).put("autoCenter",false).put("fourWayMode",true);
     }
-    static JSONObject defaults() {
+    static JSONObject defaults(Context context) {
+        try(InputStream in=context.getAssets().open("default-pad.json")) { return read(in); }
+        catch(Exception e) {
+            android.util.Log.w("Diffcut","Cannot load default pad; using Classic",e);
+            return classic();
+        }
+    }
+    private static JSONObject classic() {
         try {
             JSONArray elements=new JSONArray().put(element("",0,.16,.73)).put(element("A",13,.91,.68))
                 .put(element("B",27,.81,.81)).put(element("Shift",16,.81,.54));
@@ -86,9 +102,31 @@ final class PadConfig {
                 .put("vibrateMSDown",18).put("vibrateAMPDown",50).put("vibrateMSUp",0).put("vibrateAMPUp",25);
         } catch(JSONException e) { throw new AssertionError(e); }
     }
-    static JSONObject load(Context c,String id) {
+    static JSONObject preset(int index) {
+        JSONObject p=classic();
+        if(index==0)return p;
+        try {
+            JSONArray keys=p.getJSONArray("elements");
+            if(index==1) {
+                keys.put(element("Q",81,.09,.36)).put(element("W",87,.21,.36))
+                    .put(element("Ctrl",17,.81,.34)).put(element("Tab",9,.92,.34));
+                p.put("name","扩展");
+            } else if(index==2) {
+                keys.put(1,element("Z",90,.91,.68)).put(2,element("X",88,.79,.81))
+                    .put(element("C",67,.91,.43)).put(element("空格",32,.67,.81));
+                p.put("name","键盘");
+            } else throw new IllegalArgumentException();
+            return p;
+        } catch(JSONException e) { throw new AssertionError(e); }
+    }
+    static JSONObject stored(Context c,String id) {
         String value=c.getSharedPreferences("controls",0).getString(id,null);
         if(value!=null) try { JSONObject obj=new JSONObject(value); validate(obj); return obj; } catch(JSONException ignored) { }
-        return defaults();
+        return null;
+    }
+    static JSONObject load(Context c,String id) {
+        JSONObject p=stored(c,id);
+        if(p==null && !GLOBAL.equals(id))p=stored(c,GLOBAL);
+        return p!=null?p:defaults(c);
     }
 }

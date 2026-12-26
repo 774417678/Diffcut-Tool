@@ -1,15 +1,33 @@
-plugins { id 'com.android.application' version '8.7.3' }
+plugins { id 'com.android.application' version '9.1.0' }
 android {
+    buildFeatures { buildConfig true }
     namespace 'io.diffcut.mobile'
-    compileSdk 34
+    compileSdk { version = release(37) { minorApiLevel = 0 } }
     ndkVersion '25.1.8937393'
-    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
+    sourceSets.main.jniLibs.srcDirs = ['build/local-libs']
     defaultConfig {
-        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86' }
+        ndk { abiFilters 'arm64-v8a' }
         applicationId 'io.diffcut.mobile'
         minSdk 26
         targetSdk 34
-        versionCode 11
-        versionName '0.4.6'
+        versionCode 20
+        versionName '0.4.15'
     }
 }
+
+// Keep JNI signatures and the APK in sync, including after a clean build.
+def nativeArm = tasks.register('buildArm64Codec', Exec) {
+    inputs.dir('src/main/cpp')
+    inputs.file('../build_native.py')
+    outputs.files('build/local-libs/arm64-v8a/libcutwebp.so','build/local-libs/arm64-v8a/libdiffcutpng.so')
+    workingDir rootProject.projectDir
+    commandLine System.getenv('DIFFCUT_PYTHON') ?: 'python', 'build_native.py'
+}
+tasks.named('preBuild').configure { dependsOn nativeArm }
+
+dependencies {
+    implementation 'org.mozilla.geckoview:geckoview-arm64-v8a:162.0.20261218144139'
+}
+
+
+

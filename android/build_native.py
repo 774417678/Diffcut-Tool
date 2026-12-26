@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 
-def build(sdk, here):
+def build(sdk, here, abis=('arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86')):
     cmake = sdk / 'cmake/3.22.1/bin'
     configure = os.environ.get('DIFFCUT_CMAKE', cmake / ('cmake.exe' if os.name == 'nt' else 'cmake'))
     ndk = sdk / 'ndk/25.1.8937393'
@@ -18,7 +18,7 @@ def build(sdk, here):
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / 'jni'
         shutil.copytree(here / 'app/src/main/cpp', src)
-        for abi in ('arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'):
+        for abi in abis:
             dest = deps / abi
             dest.mkdir(parents=True, exist_ok=True)
             flags = ['-DFETCHCONTENT_BASE_DIR=' + dest.as_posix()]
@@ -36,3 +36,12 @@ def build(sdk, here):
                 lib = b / ('lib' + target + '.so')
                 subprocess.run([ndk / 'toolchains/llvm/prebuilt' / host / 'bin' / ('llvm-strip' + exe), lib], check=True)
                 yield 'lib/' + abi + '/lib' + target + '.so', lib.read_bytes()
+
+
+if __name__ == '__main__':
+    here = Path(__file__).resolve().parent
+    sdk = Path(os.environ.get('ANDROID_HOME') or os.environ['ANDROID_SDK_ROOT'])
+    for name, data in build(sdk, here, ('arm64-v8a',)):
+        dest = here / 'app/build/local-libs' / Path(name).relative_to('lib')
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)

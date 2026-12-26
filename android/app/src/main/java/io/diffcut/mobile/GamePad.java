@@ -19,6 +19,7 @@ final class GamePad {
     final Vibrator vibrator;
     JSONObject profile;
     boolean visible=true;
+    float previewScale=1; // editor only; same control geometry at reduced viewport size
     GamePad(FrameLayout parent,boolean edit,Listener listener) {
         this.parent=parent; editing=edit; this.listener=listener;
         vibrator=(Vibrator)parent.getContext().getSystemService(Activity.VIBRATOR_SERVICE);
@@ -64,7 +65,7 @@ final class GamePad {
         void place() {
             int w=parent.getWidth(),h=parent.getHeight(); if(w==0||h==0) return;
             float density=getResources().getDisplayMetrics().density;
-            float base=Math.min(67*density,Math.max(42*density,h*.127f));
+            float base=Math.min(67*density,Math.max(42*density,h/previewScale*.127f))*previewScale;
             int side=Math.max(1,Math.min(Math.min(w,h),(int)(base*(stick?2.65:1)*e.optDouble("scale"))));
             FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)getLayoutParams();lp.width=lp.height=side;setLayoutParams(lp);
             setX(clamp((float)e.optDouble("x")*w-side*.5f,0,w-side));

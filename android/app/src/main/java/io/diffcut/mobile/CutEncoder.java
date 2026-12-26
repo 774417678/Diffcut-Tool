@@ -2,7 +2,6 @@ package io.diffcut.mobile;
 
 import java.io.*;
 import java.nio.*;
-import java.security.*;
 import java.util.*;
 import java.util.zip.*;
 
@@ -17,11 +16,38 @@ final class CutEncoder {
         return result.toByteArray();
     }
     static byte[] encode(byte[] base,byte[] target,int w,int h,int level) throws IOException {
+        return encode(new DeltaCodec.Base(base),target,w,h,level,Integer.MAX_VALUE);
+    }
+    static byte[] encode(DeltaCodec.Base ref,byte[] target,int w,int h,int level,int budget) throws IOException {
+        byte[] base=ref.rgba;
         int len=DeltaCodec.size(w,h);
         DeltaCodec.check(base.length==len && target.length==len && (level==1||level==3||level==6||level==9),"encoder input");
+        if(budget<108)return null;
         int mode=2,body=0;
         byte[] packed=new byte[0];
-        if(!Arrays.equals(base,target)) {
+        if(DeltaCodec.NATIVE) {
+            int[] kind=new int[1];
+            // Match desktop: only use tiles below one third coverage, deflate once.
+            byte[] diff=DeltaCodec.difference(base,target,w,h,kind);
+            DeltaCodec.check(diff!=null,"native difference");
+            mode=kind[0]; body=diff.length;
+            if(mode!=2) {
+                Deflater z=new Deflater(level);
+                try {
+                    int cap=Math.min(budget-108,body+(body>>8)+1024);
+                    byte[] dest=new byte[cap];
+                    z.setInput(diff);z.finish();
+                    int n=0;
+                    while(!z.finished() && n<cap) {
+                        int produced=z.deflate(dest,n,cap-n);
+                        if(produced==0)break;
+                        n+=produced;
+                    }
+                    if(!z.finished())return null;
+                    packed=Arrays.copyOf(dest,n);
+                } finally { z.end(); }
+            }
+        } else if(!Arrays.equals(base,target)) {
             byte[] xor=new byte[len];
             for(int i=0;i<len;i++) xor[i]=(byte)(base[i]^target[i]);
             mode=0; body=len; packed=pack(xor,len,level);
@@ -43,16 +69,15 @@ final class CutEncoder {
             byte[] partial=pack(b.array(),b.position(),level);
             if(partial.length<packed.length) { mode=1; body=b.position(); packed=partial; }
         }
-        try {
-            MessageDigest digest=MessageDigest.getInstance("SHA-256");
-            return ByteBuffer.allocate(108+packed.length).order(ByteOrder.LITTLE_ENDIAN)
+        if(packed.length>budget-108)return null;
+        return ByteBuffer.allocate(108+packed.length).order(ByteOrder.LITTLE_ENDIAN)
                 .putLong(0x41544c4544544743L).put((byte)1).put((byte)mode).putShort((short)32)
                 .putInt(w).putInt(h).putLong(len).putLong(body).putLong(packed.length)
-                .put(digest.digest(base)).put(digest.digest(target)).put(packed).array();
-        } catch(NoSuchAlgorithmException e) { throw new AssertionError(e); }
+                .put(ref.digest).put(mode==2?ref.digest:DeltaCodec.hash(target)).put(packed).array();
     }
     // Area-averaged 9x8 luminance on neutral grey, only for candidate ranking.
     static long hash(byte[] pixels,int w,int h) {
+        if(DeltaCodec.NATIVE)return DeltaCodec.luma(pixels,w,h);
         long bits=0;
         for(int y=0;y<8;y++) {
             int last=0;

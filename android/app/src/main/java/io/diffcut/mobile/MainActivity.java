@@ -20,11 +20,14 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
-    private static final int PURPLE=0xff704ab0, INK=0xff27203b, MUTED=0xff746d84;
+    private static final int PURPLE=0xff6445ad, INK=0xff27203b, MUTED=0xff746d84;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private SharedPreferences library;
     private LinearLayout body,topBar,detail;
-    private ScrollView details;
+    private ScrollView list,details;
+    private LinearLayout panels;
+    private TextView notice;
+    private boolean single,showDetail,readOnly,scanFailed;
     private String selected;
     private boolean compact;
     private SharedPreferences manifestPrefs;
@@ -87,8 +90,8 @@ public final class MainActivity extends Activity {
     private LinearLayout column() { LinearLayout box=new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); return box; }
     private TextView action(LinearLayout parent,String s,boolean fill) {
         TextView b=text(parent,s,15,fill?Color.WHITE:PURPLE,true);
-        b.setBackground(pill(fill?PURPLE:0xfff1ebfb,16)); b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(compact?10:16),dp(9),dp(compact?10:16),dp(9)); b.setMinHeight(dp(48)); b.setFocusable(true); return b;
+        b.setBackground(PanelDialog.feedback(this,fill?PURPLE:0xfff1ebfb)); b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(compact?8:16),dp(6),dp(compact?8:16),dp(6)); b.setMinHeight(dp(48)); b.setFocusable(true); return b;
     }
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -102,17 +105,23 @@ public final class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         android.content.res.Configuration conf=getResources().getConfiguration();
         compact=conf.screenHeightDp<510 || conf.screenWidthDp<800;
+        single=conf.screenWidthDp<560 || conf.screenWidthDp/conf.fontScale<485;
         int inset=compact?14:32;
-        LinearLayout page=column(); page.setBackgroundColor(bg);page.setPadding(dp(inset),0,dp(inset),0);
-        topBar=new LinearLayout(this);topBar.setGravity(Gravity.CENTER_VERTICAL);page.addView(topBar,-1,dp(compact?60:92));
-        LinearLayout panels=new LinearLayout(this);page.addView(panels,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout page=column();page.setBackgroundColor(bg);page.setPadding(dp(inset),0,dp(inset),0);
+        topBar=new LinearLayout(this);topBar.setGravity(Gravity.CENTER_VERTICAL);page.addView(topBar,-1,-2);
+        topBar.setMinimumHeight(dp(compact?58:80));
+        notice=text(page,"",14,0xff8c4312,true);notice.setBackground(pill(0xffffecd4,12));
+        notice.setPadding(dp(14),dp(8),dp(14),dp(8));notice.setMinHeight(dp(44));notice.setGravity(Gravity.CENTER_VERTICAL);
+        notice.setOnClickListener(v->pick());
+        panels=new LinearLayout(this);page.addView(panels,new LinearLayout.LayoutParams(-1,0,1));
         panels.setPadding(0,0,0,dp(compact?10:26));
-        ScrollView list=new ScrollView(this); list.setBackground(pill(Color.WHITE,22));
-        body=column();list.addView(body);body.setPadding(dp(12),dp(compact?10:20),dp(12),dp(14));
-        panels.addView(list,new LinearLayout.LayoutParams(0,-1,compact?36:32));
+        list=new ScrollView(this);list.setBackground(pill(Color.WHITE,18));list.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        body=column();list.addView(body);body.setPadding(dp(9),dp(compact?4:14),dp(9),dp(10));
+        panels.addView(list,new LinearLayout.LayoutParams(0,-1,compact?39:34));
         panels.addView(new Space(this),dp(compact?12:24),1);
-        details=new ScrollView(this);details.setFillViewport(true);
-        detail=column(); details.addView(detail); panels.addView(details,new LinearLayout.LayoutParams(0,-1,compact?64:68));
+        details=new ScrollView(this);details.setFillViewport(true);details.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        details.setBackground(pill(Color.WHITE,18));detail=column();detail.setGravity(Gravity.CENTER_VERTICAL);
+        details.addView(detail);panels.addView(details,new LinearLayout.LayoutParams(0,-1,compact?61:66));
         setContentView(page);
         String uri=settings.getString("tree",null);
         if(uri!=null) scan(Uri.parse(uri),false); else drawLibrary();
@@ -178,11 +187,6 @@ public final class MainActivity extends Activity {
             return bmp;
         } catch(IOException|RuntimeException ignored) { return null; }
     }
-    private void setup() {
-        new AlertDialog.Builder(this).setTitle("授权游戏库目录")
-            .setMessage("选择一个可写目录作为游戏库，游戏文件夹直接放在其中。\n\n已有游戏目录时请直接授权，不要重复选择。")
-            .setPositiveButton("选择目录",(d,i)->pick()).setNegativeButton("取消",null).show();
-    }
     private void pick() {
         String saved=settings.getString("tree",null);
         Uri initial=saved==null?DocumentsContract.buildDocumentUri(AUTH,START)
@@ -192,27 +196,57 @@ public final class MainActivity extends Activity {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|
                       Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),1);
     }
-    private void drawLibrary() {
-        body.removeAllViews(); topBar.removeAllViews(); detail.removeAllViews(); details.scrollTo(0,0);
-        String saved=settings.getString("tree",null);
-        ImageView logo=new ImageView(this);logo.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
-        int side=dp(compact?34:44);topBar.addView(logo,side,side);topBar.addView(new Space(this),dp(12),1);
-        LinearLayout branding=column();topBar.addView(branding,new LinearLayout.LayoutParams(0,-2,1));
-        oneLine(text(branding,"Diffcut Tool",compact?18:24,INK,true));
-        oneLine(text(branding,"ANDROID    /    "+installedVersion(),10,PURPLE,true));
-        if(saved!=null) {
-            TextView refresh=action(topBar,busy?"扫描中…":"重新扫描",false);
-            refresh.setEnabled(!busy); refresh.setOnClickListener(v->scan(Uri.parse(saved),false,true));
-            topBar.addView(new Space(this),dp(10),1);
+    private TextView nav(String title,Runnable click){
+        TextView button=action(topBar,title,false);button.setBackground(PanelDialog.feedback(this,Color.TRANSPARENT));button.setTextSize(single?13:15);
+        if(!single)button.setPadding(dp(14),0,dp(14),0);
+        button.setOnClickListener(v->click.run());return button;
+    }
+    private void guide(String saved){
+        boolean missing=saved==null || scanFailed;
+        LinearLayout box=column();box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(12),dp(10),dp(12),dp(10));detail.addView(box,-1,-2);
+        if(busy){box.addView(new ProgressBar(this));gap(box,10);text(box,"正在读取游戏目录…",16,INK,true);return;}
+        String heading=scanFailed?"无法访问游戏目录":missing?"先授权游戏文件夹":"没有找到游戏";
+        text(box,heading,compact?22:28,INK,true).setGravity(Gravity.CENTER);gap(box,10);
+        String hint=scanFailed?status:missing?"请选择包含各款游戏的父文件夹，无需授权整个存储空间。":libraryLabel();
+        text(box,hint,15,MUTED,false).setGravity(Gravity.CENTER);
+        gap(box,6);
+        text(box,missing?"在系统窗口点「使用此文件夹」，再点「允许」。":"每款游戏单独放一个子文件夹，例如：游戏名 / www / index.html。",14,MUTED,false).setGravity(Gravity.CENTER);
+        gap(box,compact?16:26);
+        TextView go=action(box,missing?(scanFailed?"重新选择并授权":"选择游戏文件夹并授权"):"重新扫描",true);
+        go.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));go.setMinWidth(dp(224));go.setOnClickListener(v->{if(missing)pick();else scan(Uri.parse(saved),false,true);});
+        if(!missing){
+            TextView change=action(box,"更换文件夹",false);change.setBackground(null);change.setOnClickListener(v->pick());
         }
-        action(topBar,"设置",false).setOnClickListener(v->showSettings());
-        LinearLayout title=new LinearLayout(this); title.setGravity(Gravity.CENTER_VERTICAL); body.addView(title);
-        title.setPadding(dp(8),0,dp(8),0);text(title,"游戏库",compact?17:21,INK,true);spacer(title);
-        text(title,games.size()+" 款",13,MUTED,false);
-        gap(body,compact?10:18);
+    }
+    @Override public void onBackPressed(){
+        if(single && showDetail){showDetail=false;drawLibrary();}else super.onBackPressed();
+    }
+    private void drawLibrary() {
+        body.removeAllViews();topBar.removeAllViews();detail.removeAllViews();details.scrollTo(0,0);
+        String saved=settings.getString("tree",null);
+        if(!single){
+            ImageView logo=new ImageView(this);logo.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+            int side=dp(compact?30:38);topBar.addView(logo,side,side);topBar.addView(new Space(this),dp(10),1);
+        }
+        if(single && showDetail)nav("‹ 游戏库",()->{showDetail=false;drawLibrary();});
+        else oneLine(text(topBar,saved==null?"Diffcut Tool":"游戏库",compact?19:24,INK,true));
+        if(!single && !games.isEmpty())text(topBar,"    "+games.size()+" 款",13,MUTED,false);
+        spacer(topBar);
+        if(saved!=null && !games.isEmpty() && !single)nav(busy?"扫描中…":"重新扫描",()->scan(Uri.parse(saved),false,true)).setEnabled(!busy);
+        if(!single || getResources().getConfiguration().screenWidthDp/getResources().getConfiguration().fontScale>=320)nav("全局按键",this::globalPad);
+        nav("设置",this::showSettings);
+        notice.setVisibility(!busy && (readOnly || scanFailed && !games.isEmpty())?View.VISIBLE:View.GONE);
+        notice.setText(scanFailed?status+"  ·  重新授权  ›":"目录仅可读取，无法同步游戏存档。点此重新授权  ›");
         List<String> old=new ArrayList<>(library.getAll().keySet());old.removeAll(games.keySet());Collections.sort(old);
         if(!games.containsKey(selected) && !(showLegacy && selected!=null && old.contains(selected)))
             selected=games.isEmpty()?null:games.keySet().iterator().next();
+        if(selected==null && showLegacy && !old.isEmpty())selected=old.get(0);
+        boolean empty=games.isEmpty() && old.isEmpty();
+        if(empty)showDetail=false;
+        list.setVisibility(empty || single && showDetail?View.GONE:View.VISIBLE);
+        details.setVisibility(single && !empty && !showDetail?View.GONE:View.VISIBLE);
+        panels.getChildAt(1).setVisibility(empty || single?View.GONE:View.VISIBLE);
         Map<String,List<Map.Entry<String,JSONObject>>> groups=new LinkedHashMap<>();
         for(Map.Entry<String,JSONObject> game:games.entrySet())
             groups.computeIfAbsent(sectionKey(game.getValue().optLong("lastPlayed",0)),k->new ArrayList<>()).add(game);
@@ -222,7 +256,7 @@ public final class MainActivity extends Activity {
             section(group.getKey(),group.getValue().size(),isFolded);
             if(!isFolded) for(Map.Entry<String,JSONObject> game:group.getValue()) item(game.getKey(),game.getValue(),false);
         }
-        if(games.isEmpty()) { text(body,busy?"正在读取目录…":"暂无游戏",14,MUTED,false).setPadding(dp(8),0,0,0); gap(body,12); }
+        if(single && games.isEmpty() && !empty)action(body,"授权游戏文件夹",true).setOnClickListener(v->pick());
         if(!old.isEmpty()) {
             gap(body,4);
             TextView toggle=text(body,(showLegacy?"▾  ":"▸  ")+"旧版快捷方式  ·  "+old.size(),13,MUTED,false);
@@ -231,45 +265,45 @@ public final class MainActivity extends Activity {
             if(showLegacy) for(String id:old) try { item(id,new JSONObject(library.getString(id,"")),true); }
                 catch(org.json.JSONException ignored) { }
         }
-        if(detail.getChildCount()==0) {
-            int pad=compact?16:32; detail.setPadding(dp(pad),dp(pad),dp(pad),dp(pad)); detail.setBackground(pill(Color.WHITE,22));
-            text(detail,busy?"正在扫描…":"添加本地游戏",compact?20:26,INK,true); gap(detail,12);
-            text(detail,saved==null?"尚未授权游戏库":libraryLabel(),16,PURPLE,true);gap(detail,12);
-            if(saved==null) {
-                text(detail,"首次使用请授权一个可写目录作为游戏库。",15,MUTED,false);
-                gap(detail,12);
-                action(detail,"授权目录",true).setOnClickListener(v->pick());
-            } else text(detail,"将每款游戏放进该目录下的独立文件夹，无需区分引擎。复制后点「重新扫描」。",15,MUTED,false);
-            gap(detail,14);text(detail,"支持 游戏名/index.html 或 游戏名/www/index.html",13,MUTED,false);
+        if(detail.getChildCount()==0){
+            if(selected!=null && games.containsKey(selected))showGame(selected,games.get(selected),false);
+            else guide(saved);
         }
-        if(!status.isEmpty()&&!busy) {gap(detail,8); text(detail,status,14,0xff92441b,false);}
     }
     private void item(String id,JSONObject entry,boolean legacy) {
         boolean active=id.equals(selected);
         String folder=entry.optString("title"),name=entry.optString("display",folder);
         LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);row.setFocusable(true);
-        row.setPadding(dp(10),dp(12),dp(10),dp(12));row.setBackground(pill(active?0xffede7ff:Color.WHITE,15));body.addView(row,-1,-2);
-        row.setOnClickListener(v->{selected=id;settings.edit().putString("selected",id).apply();drawLibrary();});
-        int side=dp(compact?34:48); ImageView icon=new ImageView(this);Bitmap bmp=iconFor(id);
-        if(bmp!=null)icon.setImageBitmap(bmp);else icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+        int y=dp(compact?6:12);row.setPadding(dp(10),y,dp(10),y);row.setMinimumHeight(dp(48));
+        row.setBackground(PanelDialog.feedback(this,active?0xffede7ff:Color.WHITE));body.addView(row,-1,-2);
+        row.setOnClickListener(v->{selected=id;showDetail=single;settings.edit().putString("selected",id).apply();drawLibrary();});
+        int side=dp(compact?30:44);ImageView icon=gameIcon(id);
         row.addView(icon,side,side);row.addView(new Space(this),dp(10),1);
         LinearLayout info=column();row.addView(info,new LinearLayout.LayoutParams(0,-2,1));
-        oneLine(text(info,name,compact?14:16,active?PURPLE:INK,true));gap(info,3);
-        oneLine(text(info,folder.equals(name)?entry.optString("engine"):folder,12,MUTED,false));gap(body,6);
-        if(!active)return;
-        String uri=entry.optString("tree");detail.setPadding(0,0,0,0);detail.setBackground(null);
-        LinearLayout card=column();card.setBackground(pill(Color.WHITE,22));detail.addView(card,-1,-2);
-        int height=Math.max(82,Math.min(320,Math.round(getResources().getConfiguration().screenHeightDp*(compact?.30f:.4f))));
-        FrameLayout hero=new FrameLayout(this);hero.setBackground(pill(0xff57479a,22));hero.setClipToOutline(true);
-        card.addView(hero,-1,dp(height));hero.addView(new LibrarySky(this),-1,-1);
-        ImageView art=new ImageView(this);art.setImageDrawable(icon.getDrawable().getConstantState().newDrawable().mutate());
-        int size=dp(Math.round(height*.67f));FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(size,size,Gravity.CENTER);lp.bottomMargin=dp(6);hero.addView(art,lp);
-        int pad=compact?14:26;LinearLayout panel=column();panel.setPadding(dp(pad),dp(compact?12:22),dp(pad),dp(pad));card.addView(panel);
-        text(panel,"RPG Maker "+entry.optString("engine")+(entry.optBoolean("delta")?"     /     Diffcut Delta":"")+(entry.optBoolean("translation")?"     /     外挂译表":""),compact?11:13,PURPLE,true);
-        gap(panel,5);TextView main=text(panel,name,compact?21:29,INK,true);main.setMaxLines(2);main.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        gap(panel,5);TextView path=text(panel,(legacy?"旧版快捷方式  /  ":libraryLabel()+"  /  ")+folder,compact?12:14,MUTED,false);oneLine(path);
-        gap(panel,compact?12:24);LinearLayout buttons=new LinearLayout(this);panel.addView(buttons,-1,-2);
-        TextView play=action(buttons,"▶   开始游戏",true);play.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1.5f));
+        oneLine(text(info,name,compact?14:16,active?PURPLE:INK,true));
+        if(!folder.equals(name))oneLine(text(info,folder,12,MUTED,false));
+        if(active)showGame(id,entry,legacy);
+    }
+    private ImageView gameIcon(String id){
+        ImageView icon=new ImageView(this);Bitmap bmp=iconFor(id);
+        if(bmp!=null)icon.setImageBitmap(bmp);else icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+        return icon;
+    }
+    private void showGame(String id,JSONObject entry,boolean legacy){
+        String uri=entry.optString("tree"),folder=entry.optString("title"),name=entry.optString("display",folder);
+        LinearLayout panel=column();detail.addView(panel,-1,-2);
+        int pad=dp(compact?18:32);panel.setPadding(pad,dp(compact?12:24),pad,dp(compact?10:24));
+        if(!compact && getResources().getConfiguration().screenHeightDp>=600){
+            FrameLayout hero=new FrameLayout(this);hero.setBackground(pill(0xff57479a,16));hero.setClipToOutline(true);
+            panel.addView(hero,-1,dp(158));hero.addView(new LibrarySky(this),-1,-1);
+            hero.addView(gameIcon(id),new FrameLayout.LayoutParams(dp(96),dp(96),Gravity.CENTER));gap(panel,20);
+        }
+        text(panel,"RPG Maker "+entry.optString("engine")+(entry.optBoolean("delta")?"   ·   Delta":"")+(entry.optBoolean("translation")?"   ·   外挂译表":""),13,PURPLE,true);
+        gap(panel,5);TextView main=text(panel,name,compact?21:28,INK,true);main.setMaxLines(2);main.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        gap(panel,4);TextView path=text(panel,(legacy?"旧版快捷方式  /  ":libraryLabel()+"  /  ")+folder,13,MUTED,false);
+        oneLine(path);path.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        gap(panel,compact?16:26);
+        TextView play=action(panel,"▶   开始游戏",true);play.setTextSize(17);play.setMinHeight(dp(compact?48:56));
         play.setOnClickListener(v->{
             if(!play.isEnabled()) return;
             play.setEnabled(false);
@@ -281,15 +315,11 @@ public final class MainActivity extends Activity {
             } catch(JSONException ignored) { }
             startActivity(new Intent(this,PlayerActivity.class).putExtra("id",id).putExtra("tree",uri));
         });
-        buttons.addView(new Space(this),dp(10),1);
-        TextView padButton=action(buttons,"虚拟按键",false);padButton.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
-        padButton.setOnClickListener(v->startActivity(new Intent(this,PadEditor.class).putExtra("id",id)));
-        if(!legacy) {
-            buttons.addView(new Space(this),dp(8),1);
-            TextView cut=action(buttons,entry.optBoolean("processed")?"已裁剪":"本地裁剪",false);
-            cut.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
-            cut.setOnClickListener(v->openCut(folder,entry.optBoolean("processed")));
-        }
+        gap(panel,compact?6:12);
+        LinearLayout buttons=new LinearLayout(this);panel.addView(buttons,-1,-2);
+        secondary(buttons,"虚拟按键",()->startActivity(new Intent(this,PadEditor.class).putExtra("id",id)));
+        secondary(buttons,"渲染模式",()->new RendererSettings(this,id,entry.optString("engine")).choose(this));
+        if(!legacy)secondary(buttons,entry.optBoolean("processed")?"已裁剪":"本地裁剪",()->openCut(folder,entry.optBoolean("processed")));
         if(legacy) {
             gap(panel,10);action(panel,"移除快捷方式",false).setOnClickListener(v->new AlertDialog.Builder(this).setTitle("移除「"+folder+"」？")
                 .setMessage("仅移除旧快捷方式，不删除游戏。移动到新目录时，旧存档不会自动跟随。")
@@ -300,6 +330,10 @@ public final class MainActivity extends Activity {
                     drawLibrary();
                 }).show());
         }
+    }
+    private void secondary(LinearLayout row,String title,Runnable click){
+        TextView t=action(row,title,false);t.setBackground(PanelDialog.feedback(this,Color.TRANSPARENT));t.setTextSize(14);t.setPadding(0,0,0,0);
+        t.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));t.setOnClickListener(v->click.run());
     }
     private static String sectionKey(long lastPlayed) {
         if(lastPlayed<=0) return "never";
@@ -325,12 +359,11 @@ public final class MainActivity extends Activity {
     }
     private void section(String key,int count,boolean folded) {
         LinearLayout head=new LinearLayout(this);head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setFocusable(true);head.setPadding(dp(8),dp(12),dp(8),dp(8));head.setBackground(pill(0xfff6f5fc,12));
+        head.setFocusable(true);head.setPadding(dp(8),0,dp(8),0);head.setMinimumHeight(dp(compact?36:46));
         body.addView(head,-1,-2);
         text(head,(folded?"▸  ":"▾  ")+sectionLabel(key),13,INK,true);spacer(head);
         text(head,String.valueOf(count),12,MUTED,false);
         head.setOnClickListener(v->toggleSection(key));
-        gap(body,4);
     }
     private void openCut(String folder,boolean processed) {
         if(processed) {
@@ -340,7 +373,7 @@ public final class MainActivity extends Activity {
             return;
         }
         String saved=settings.getString("tree",null);
-        if(saved==null) {setup();return;}
+        if(saved==null || readOnly) {pick();return;}
         Uri tree=Uri.parse(saved);
         startActivityForResult(new Intent(this,CutActivity.class).putExtra("tree",saved)
             .putExtra("dir",DocumentsContract.getTreeDocumentId(tree)).putExtra("source",folder),CUT);
@@ -378,6 +411,20 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume();
+        if(!busy && !games.isEmpty()){
+            String saved=settings.getString("tree",null);
+            boolean read=false,write=false;
+            for(UriPermission grant:getContentResolver().getPersistedUriPermissions()){
+                if(grant.getUri().toString().equals(saved)){
+                    read=grant.isReadPermission();write=grant.isWritePermission();break;
+                }
+            }
+            if(!read){
+                games.clear();scanFailed=true;showDetail=false;status="游戏目录权限已失效，请重新授权。";
+            }
+            boolean nowReadOnly=read && !write;
+            if(!read || readOnly!=nowReadOnly){readOnly=nowReadOnly;drawLibrary();}
+        }
         if(dirtyOrder) { dirtyOrder=false; sortGames(); drawLibrary(); }
     }
     private void scan(Uri tree,boolean first) { scan(tree,first,false); }
@@ -390,7 +437,7 @@ public final class MainActivity extends Activity {
         } catch(JSONException ignored) { }
         worker.execute(()->{
             Map<String,JSONObject> found=new LinkedHashMap<>();
-            String message; boolean success=false;
+            String message; boolean success=false,writable=false;
             try {
                 String base=DocumentsContract.getTreeDocumentId(tree);
                 if(!AUTH.equals(tree.getAuthority()) || base==null || base.isEmpty())
@@ -431,11 +478,13 @@ public final class MainActivity extends Activity {
                         catch(SecurityException ignoredGrant) { }
                     }
                 }
+                for(UriPermission grant:cr.getPersistedUriPermissions())
+                    if(tree.equals(grant.getUri()) && grant.isWritePermission())writable=true;
                 success=true; message=ignored>0?"跳过 "+ignored+" 个未识别的文件夹。":"";
             } catch(Exception e) {
                 message=e instanceof IOException && e.getMessage()!=null?e.getMessage():"无法读取游戏库，请重新授权目录。";
             }
-            final String result=message; final boolean ok=success;
+            final String result=message; final boolean ok=success,write=writable;
             runOnUiThread(()->{
                 if(isDestroyed())return;
                 if(ok){
@@ -448,9 +497,10 @@ public final class MainActivity extends Activity {
                     }
                     saveManifest();
                     games.clear(); games.putAll(found); sortGames();
-                }
-                busy=false; status=result; drawLibrary();
-                if(ok && !first && games.isEmpty()) Toast.makeText(this,"所选目录中未找到游戏",Toast.LENGTH_SHORT).show();
+                    readOnly=!write; if(first)showDetail=false;
+                }else if(!first){games.clear();readOnly=false;showDetail=false;}
+                scanFailed=!ok;busy=false;status=result;drawLibrary();
+                if(ok && force && !result.isEmpty())Toast.makeText(this,result,Toast.LENGTH_SHORT).show();
             });
         });
     }
@@ -474,38 +524,39 @@ public final class MainActivity extends Activity {
     static int deltaWorkers(android.content.SharedPreferences prefs) {
         return Math.max(0,Math.min(MAX_DELTA_WORKERS,prefs.getInt("deltaWorkers",DEFAULT_DELTA_WORKERS)));
     }
+    private void globalPad(){startActivity(new Intent(this,PadEditor.class).putExtra("id",PadConfig.GLOBAL));}
     private void showSettings() {
-        String[] modes=new String[MAX_DELTA_WORKERS+1];
-        modes[0]="关闭并行（单线程）";
-        for(int i=1;i<modes.length;i++) modes[i]=i+" 个 Worker"+(i==DEFAULT_DELTA_WORKERS?"（默认）":"");
-        ScrollView scroll=new ScrollView(this);
-        LinearLayout options=column(); options.setPadding(dp(22),dp(8),dp(22),dp(14)); scroll.addView(options);
-        text(options,"性能",17,INK,true);
-        text(options,"差分图重建 · Worker 数",14,INK,false);
-        text(options,"内存溢出或闪退时，请降低 Worker 数量。",14,MUTED,false);
-        Spinner workers=new Spinner(this);
-        android.widget.ArrayAdapter<String> adapter=new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_item,modes);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        workers.setAdapter(adapter); workers.setSelection(deltaWorkers(settings)); options.addView(workers);
-        CheckBox rgba=new CheckBox(this);
-        rgba.setText("RGBA 直传（实验性，仅 MV 1.6）");
-        rgba.setChecked(settings.getBoolean("deltaRgba",false)); options.addView(rgba);
-        gap(options,12); text(options,"兼容性",17,INK,true);
-        CheckBox large=new CheckBox(this); large.setText("大纹理兼容（MV / MZ）");
-        large.setChecked(settings.getBoolean("largeTextures",true)); options.addView(large);
-        text(options,"仅处理超过 GPU 纹理上限的图片，避免精灵变黑；必要时降低纹理清晰度，不改原图。",14,MUTED,false);
-        gap(options,12); text(options,"游戏库与维护",17,INK,true);
-        text(options,libraryLabel()+" · 每款游戏一个文件夹",14,MUTED,false);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("设置")
-            .setView(scroll)
-            .setPositiveButton("保存，下次启动生效",(d,i)->settings.edit().putInt("deltaWorkers",workers.getSelectedItemPosition()).putBoolean("deltaRgba",rgba.isChecked()).putBoolean("largeTextures",large.isChecked()).apply())
-            .setNegativeButton("取消",null).create();
-        action(options,"目录与存档授权",false).setOnClickListener(v->{
-            dialog.dismiss();
-            new AlertDialog.Builder(this).setTitle("游戏目录与存档").setMessage(libraryLabel()+"\n\n存档优先使用游戏的 save 文件夹。已有电脑档不会被旧手机档覆盖。未授权写入时，请重新授权游戏库目录。")
-                .setPositiveButton("重新授权",(d,i)->pick()).setNeutralButton("初始化目录",(d,i)->setup()).setNegativeButton("关闭",null).show();
+        PanelDialog dialog=new PanelDialog(this,"完成");
+        String saved=settings.getString("tree",null);
+        LinearLayout files=dialog.page("目录与存档");
+        dialog.link(files,saved==null?"选择游戏文件夹并授权":"更换目录或重新授权",saved==null?"选择包含各游戏文件夹的父目录":libraryLabel(),()->{dialog.dismiss();pick();});
+        if(saved!=null)dialog.link(files,"重新扫描","重新读取游戏信息和图标",()->{dialog.dismiss();scan(Uri.parse(saved),false,true);});
+        dialog.link(files,"存档位置",saved==null || scanFailed?"请授权可读写的游戏目录":readOnly?"仅可读取，请重新授权":"游戏目录下的 save 文件夹",()->
+            new AlertDialog.Builder(this).setTitle("存档与授权").setMessage("授权后优先读写各游戏的 save 文件夹。已有电脑档不会被旧手机档覆盖。请先退出游戏，再从电脑替换存档。")
+                .setPositiveButton("知道了",null).show());
+        LinearLayout render=dialog.page("渲染设置");
+        dialog.toggle(render,"自动选择渲染模式","优先内置 Gecko，关闭则用系统 WebView。单款游戏的选择优先。",settings.getBoolean("gecko",true),on->settings.edit().putBoolean("gecko",on).apply());
+        dialog.toggle(render,"大纹理兼容","缩小超出 GPU 上限的图片，避免黑块。",settings.getBoolean("largeTextures",true),on->settings.edit().putBoolean("largeTextures",on).apply());
+        text(render,"更改自动保存，下次启动游戏生效。",13,MUTED,false);
+        LinearLayout perf=dialog.page("差分性能");
+        String[] modes=new String[MAX_DELTA_WORKERS+1];modes[0]="单线程";
+        for(int i=1;i<modes.length;i++)modes[i]=i+" 个 Worker"+(i==DEFAULT_DELTA_WORKERS?"（默认）":"");
+        Spinner workers=new Spinner(dialog.getContext());
+        ArrayAdapter<String> adapter=new ArrayAdapter<>(dialog.getContext(),android.R.layout.simple_spinner_item,modes);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);workers.setAdapter(adapter);
+        workers.setSelection(deltaWorkers(settings));workers.setMinimumHeight(dp(48));
+        workers.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            public void onNothingSelected(AdapterView<?> parent){}
+            public void onItemSelected(AdapterView<?> parent,View v,int pos,long row){
+                if(deltaWorkers(settings)!=pos)settings.edit().putInt("deltaWorkers",pos).apply();
+            }
         });
-        action(options,"检查移动端更新",false).setOnClickListener(v->{dialog.dismiss();checkMobileUpdate();});
+        gap(perf,10);text(perf,"差分图重建并行数",16,INK,true);perf.addView(workers,-1,-2);
+        dialog.toggle(perf,"RGBA 直传","适用于 MV 1.6 / MZ 1.7–1.9，插件显示异常时关闭。",settings.getBoolean("deltaRgba",true),on->settings.edit().putBoolean("deltaRgba",on).apply());
+        text(perf,"更改自动保存，下次启动游戏生效。",13,MUTED,false);
+        LinearLayout more=dialog.page("通用");
+        dialog.link(more,"全局按键","未设置独立布局的游戏共用此配置",()->{dialog.dismiss();globalPad();});
+        dialog.link(more,"检查移动端更新","Diffcut Tool   /   "+installedVersion(),this::checkMobileUpdate);
         dialog.show();
     }
     @Override protected void onDestroy() { worker.shutdownNow(); super.onDestroy(); }

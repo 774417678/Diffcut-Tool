@@ -22,14 +22,16 @@ final class CutJob {
     private String stage,web="";
     private byte[] key;
     private final int level,threads,limit=(int)Math.min(DeltaCodec.MAX,Runtime.getRuntime().maxMemory()/20);
-    private final boolean webp;
+    private boolean webp;
     private final Progress progress;
     private final Map<String,Long> files=new TreeMap<>();
     private final Set<String> names=new HashSet<>();
     private final List<String> directories=new ArrayList<>();
     private final Map<String,byte[]> bases=new ConcurrentHashMap<>();
     private final Set<String> targets=ConcurrentHashMap.newKeySet();
-    private final Map<Long,List<Ref>> groups=new HashMap<>();
+    private final Map<Long,CutIndex<Ref>> groups=new HashMap<>();
+    private final Map<String,Ref> originals=new ConcurrentHashMap<>();
+    private final DeltaWork decoding=new DeltaWork(1); // only same-key coalescing; CutPool owns admission
     private final Map<String,JSONObject> records=new ConcurrentHashMap<>();
     private final Map<String,Integer> converted=new ConcurrentHashMap<>();
     private final ThreadLocal<byte[]> buffers=ThreadLocal.withInitial(()->new byte[131072]);
@@ -181,33 +183,40 @@ final class CutJob {
     }
     // Only the cheap path-ordered selection is serialized. Pending targets never become references.
     private Ref select(Ref ref,CutImage target) {
-        List<Ref> group=groups.computeIfAbsent(((long)target.w<<32)|target.h,k->new ArrayList<>());
+        long size=((long)target.w<<32)|target.h;
+        CutIndex<Ref> group=groups.get(size);
+        String key=Base64.getEncoder().encodeToString(ref.sha);
+        Ref exact=originals.get(key);
+        if(exact!=null && pairs<40000) {pairs++;return exact;}
         Ref best=null;int diff=346;
-        for(Ref candidate:group) {
-            if(Long.bitCount(candidate.hash^ref.hash)>6)continue;
+        if(group!=null)for(Ref candidate:group.near(ref.hash)) {
             int n=ref.distance(candidate);if(n<diff) {diff=n;best=candidate;if(n==0)break;}
         }
         if(best!=null && pairs<40000) {pairs++;return best;}
         if(references<5000) {
-            group.add(ref);references++;anchors.put(ref.path,ref);remember(ref,target);
+            if(group==null)groups.put(size,group=new CutIndex<>());
+            group.add(ref.hash,ref);references++;anchors.put(ref.path,ref);
+            originals.put(key,ref);remember(ref,target);
         }
         return null;
     }
     private boolean delta(String path,CutImage target,Ref best) throws Exception {
         int w=target.w,h=target.h;
-        CutImage base=reuse(best);
-        require(base.w==w && base.h==h,"基准图尺寸已改变");
-        byte[] payload=CutEncoder.encode(base.pixels,target.pixels,w,h,level);
         JSONObject record=new JSONObject().put("name",path.substring(web.length())).put("base",best.path.substring(web.length()))
             .put("width",w).put("height",h).put("color",Base64.getEncoder().encodeToString(target.color)).put("prefix",CutImage.hex(target.prefix));
-        if(payload.length+Math.max(512,record.toString().getBytes(StandardCharsets.UTF_8).length+1)>=files.get(path))return false;
-        require(Arrays.equals(target.pixels,DeltaCodec.decode(base.pixels,payload,w,h)),"差分像素校验失败");
+        int budget=files.get(path).intValue()-Math.max(512,record.toString().getBytes(StandardCharsets.UTF_8).length+1)-1;
+        if(budget<108)return false;
+        CutImage base=reuse(best);
+        require(base.w==w && base.h==h,"基准图尺寸已改变");
+        byte[] payload=CutEncoder.encode(base.reference(),target.pixels,w,h,level,budget);
+        if(payload==null)return false;
+        require(Arrays.equals(target.pixels,DeltaCodec.decode(base.reference(),payload,w,h)),"差分像素校验失败");
         bases.put(best.path,best.sha);write(path,payload);records.put(path,record);targets.add(path);return true;
     }
     private void independent(String path,CutImage image) throws Exception {
         byte[] result=null;
         if(webp && image!=null && (image.prefix.length>0 || path.toLowerCase(Locale.ROOT).endsWith(".png"))) {
-            result=image.webp(key,files.get(path).intValue());
+            result=image.webp(key,files.get(path).intValue(),level);
             if(result!=null)converted.put(path,result.length);
         }
         write(path,result);targets.add(path);
@@ -228,8 +237,16 @@ final class CutJob {
                 }
             }
             check();byte[] sha=src==null?null:MessageDigest.getInstance("SHA-256").digest(src);
-            CutImage target=src==null?null:CutImage.parse(src,key,limit);
-            if(src!=null)decodes.incrementAndGet();
+            final byte[] bytes=src;
+            String digest=sha==null?null:Base64.getEncoder().encodeToString(sha);
+            CutImage target=bytes==null?null:decoding.base(digest,()->{
+                Ref matching=originals.get(digest);
+                if(matching!=null) synchronized(this) {
+                    CutImage hit=cache.get(matching.path);
+                    if(hit!=null){hits.incrementAndGet();return hit;}
+                }
+                decodes.incrementAndGet();return CutImage.parse(bytes,key,limit);
+            });
             Ref ref=target==null?null:new Ref(path,target,sha);
             pool.planning.enter(index);
             Ref best=ref==null?null:select(ref,target);
@@ -290,11 +307,20 @@ final class CutJob {
             active.set(false);
         }
     }
+    private boolean requiresPng() throws IOException {
+        if(names.contains(web+"js/plugins/pixiapngandgif.js"))return true;
+        String manifest=web+"js/plugins.js";
+        if(!files.containsKey(manifest))return false;
+        if(files.get(manifest)>4*1024*1024)return true;
+        return new String(read(manifest),StandardCharsets.UTF_8).toLowerCase(Locale.ROOT).contains("pixiapngandgif");
+    }
     private String process() throws Exception {
         progress.show("扫描原版",0,0);noCollision();scan("",0);
         if(!engine("")) {require(engine("www/"),"未识别到 MV/MZ 原版");web="www/";}
         for(String marker:new String[]{"game.rvf",".diffcut-nw",".diffcut-nw.json",".diffcut-loader","下载游戏后打不开点我.txt","有损压缩参数.json",web+"js/cgt-index.json",web+"js/cgt-png",web+"js/cgt-delta.js",web+"js/cgt-webp.json",web+"js/cgt-audio.json"})
             require(!names.contains(marker),"检测到裁剪标记或文件冲突，请使用原版");
+        boolean pngOnly=webp && requiresPng();
+        if(pngOnly)webp=false;
         long desktop=omitDesktopHost();
         initKey();List<String> images=new ArrayList<>();
         for(String path:files.keySet()) {
@@ -310,7 +336,7 @@ final class CutJob {
         }
         try(CutPool pool=new CutPool(threads,Runtime.getRuntime().maxMemory())) {
             pool.run(images.size(),i->analyze(pool,i,images.get(i)));
-            groups.clear();
+            groups.clear();originals.clear();
             // Visit anchors in reverse order to reuse the hot tail of the LRU.
             List<String> pending=new ArrayList<>(),copies=new ArrayList<>();
             for(String path:files.keySet())if(!targets.contains(path)) {
@@ -337,8 +363,8 @@ final class CutJob {
         Uri finished=DocumentsContract.renameDocument(cr,doc(stage),leaf(output));
         require(finished!=null,"无法发布副本");stage=null;
         tick("已完成");
-        android.util.Log.i("DiffcutCut","workers="+threads+" images="+images.size()+" decodes="+decodes+" cacheHits="+hits+" files="+files.size());
+        android.util.Log.i("DiffcutCut","native="+DeltaCodec.NATIVE+" level="+level+" workers="+threads+" images="+images.size()+" decodes="+decodes+" cacheHits="+hits+" files="+files.size());
         String name=leaf(DocumentsContract.getDocumentId(finished));
-        return String.format(Locale.ROOT,"已生成 %s\n差分 %d 张  ·  无损 WebP %d 张  ·  跳过 Windows 组件 %.2f MiB\n%.2f MiB → %.2f MiB，节省 %.2f MiB",name,frames.length(),webps.length(),desktop/1048576.,before/1048576.,after/1048576.,(before-after)/1048576.);
+        return (pngOnly?"插件兼容保护：保留 PNG，跳过 WebP。\n":"")+String.format(Locale.ROOT,"已生成 %s\n差分 %d 张  ·  无损 WebP %d 张  ·  跳过 Windows 组件 %.2f MiB\n%.2f MiB → %.2f MiB，节省 %.2f MiB",name,frames.length(),webps.length(),desktop/1048576.,before/1048576.,after/1048576.,(before-after)/1048576.);
     }
 }

@@ -27,11 +27,12 @@ public final class LinkedSaves {
     private static final long SNAPSHOT_MS=1500;
     private long snapshotUntil;
     private Map<String,Boolean> slots;
+    private Uri indexDocument;
     private String globalIndex;
     private boolean globalCached;
 
     private void invalidate() {
-        snapshotUntil=0;slots=null;globalIndex=null;globalCached=false;
+        snapshotUntil=0;slots=null;indexDocument=null;globalIndex=null;globalCached=false;
     }
     void refreshOnResume() { refreshRequested=true; }
     private volatile boolean refreshRequested;
@@ -40,11 +41,12 @@ public final class LinkedSaves {
         long now=android.os.SystemClock.elapsedRealtime();
         if(slots!=null && now<snapshotUntil) return;
         invalidate();
+        Uri index=null;
         Map<String,Boolean> names=new HashMap<>();
         Uri dir=directory(false);
         if(dir!=null) {
             Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,DocumentsContract.getDocumentId(dir));
-            String[] cols={Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE};
+            String[] cols={Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_DOCUMENT_ID};
             try(Cursor c=cr.query(children,cols,null,null,null)) {
                 if(c==null) throw new IOException("Cannot list saves");
                 while(c.moveToNext()) {
@@ -54,12 +56,13 @@ public final class LinkedSaves {
                     if(!(key.endsWith(".rpgsave") || key.endsWith(".rmmzsave") || key.endsWith(".diffcut-swap"))) continue;
                     if(names.size()>=20000) throw new IOException("Too many saves");
                     boolean valid=!Document.MIME_TYPE_DIR.equals(c.getString(1));
+                    if(mv && valid && "global.rpgsave".equals(n)) index=uri(c.getString(2));
                     names.put(n,valid && !names.containsKey(n));
                     if(!n.equals(key)) names.put("!"+key,false);
                 }
             }
         }
-        slots=names;
+        slots=names; indexDocument=index;
         long end=android.os.SystemClock.elapsedRealtime();
         snapshotUntil=end+SNAPSHOT_MS;
         if(end-now>100) android.util.Log.i("Diffcut","Save directory scan ms="+(end-now));
@@ -88,6 +91,30 @@ public final class LinkedSaves {
         this.cr=cr;this.tree=tree;this.root=root;this.mv=mv;this.notice=notice;
     }
     void close() { closed=true; }
+
+    // WebView JavascriptInterface calls block JS until they return. One MZ write at a
+    // time; polling must never acquire the SAF lock held by access(). Gecko uses fetch.
+    private final Object writeLock=new Object();
+    private int writeId;
+    private String writeResult="!";
+    @JavascriptInterface public int startWrite(String entry,String data) {
+        synchronized(writeLock) {
+            if(mv || closed || writeResult==null || data==null || data.length()>LIMIT) return 0;
+            if(++writeId<=0) writeId=1;
+            writeResult=null;
+            new Thread(()->{
+                String result="!";
+                try { result=access("write",entry,data); }
+                finally { synchronized(writeLock) { writeResult=result; } }
+            },"mz-save").start();
+            return writeId;
+        }
+    }
+    @JavascriptInterface public String writeStatus(int id) {
+        synchronized(writeLock) {
+            return id!=writeId?"!":writeResult==null?"":writeResult;
+        }
+    }
     private Uri uri(String id) { return DocumentsContract.buildDocumentUriUsingTree(tree,id); }
     private String name(String entry) throws IOException {
         if(closed || entry==null || !(mv ? entry.matches("(?:file[1-9][0-9]{0,3}|global|config|drill_global[A-Za-z0-9_]{0,40})\\.rpgsave") :
@@ -188,6 +215,37 @@ public final class LinkedSaves {
             android.util.Log.w("Diffcut","Save previous-copy promotion deferred");
         }
     }
+    // Send only numbered MV slots. Negative IDs require the normal conflict/recovery
+    // path if requested, so an unrelated malformed slot cannot break the list.
+    private static final java.util.regex.Pattern SLOT=java.util.regex.Pattern.compile(
+        "!?file([1-9][0-9]{0,3})\\.rpgsave(?:\\.diffcut-swap)?");
+    private String mvIndex() throws Exception {
+        snapshot();
+        String global=readIndex();
+        BitSet present=new BitSet(), check=new BitSet();
+        for(Map.Entry<String,Boolean> entry:slots.entrySet()) {
+            java.util.regex.Matcher m=SLOT.matcher(entry.getKey());
+            if(!m.matches()) continue;
+            int id=Integer.parseInt(m.group(1));
+            (entry.getValue()?present:check).set(id);
+        }
+        org.json.JSONArray ids=new org.json.JSONArray();
+        present.andNot(check);
+        for(int i=present.nextSetBit(1);i>=0;i=present.nextSetBit(i+1)) ids.put(i);
+        for(int i=check.nextSetBit(1);i>=0;i=check.nextSetBit(i+1)) ids.put(-i);
+        return "["+(global.isEmpty()?"null":global)+","+ids+"]";
+    }
+    private String readIndex() throws Exception {
+        if(globalCached) return globalIndex;
+        String filename="global.rpgsave";
+        Uri doc=indexDocument;
+        if(slots.containsKey("!"+filename) || Boolean.FALSE.equals(slots.get(filename)) ||
+            (doc==null && (slots.containsKey(filename+".diffcut-swap") || slots.containsKey("!"+filename+".diffcut-swap")))) {
+            Uri dir=directory(false);
+            doc=dir==null?null:active(DocumentsContract.getDocumentId(dir),filename);
+        }
+        return rememberIndex(doc==null?"":JSONObject.quote(new String(bytes(doc),StandardCharsets.UTF_8)));
+    }
     private String rememberIndex(String answer) {
         globalIndex=answer;globalCached=true;return answer;
     }
@@ -214,6 +272,10 @@ public final class LinkedSaves {
                 }
                 return "empty";
             }
+            if(mv && "mvIndex".equals(op)) {
+                if("refresh".equals(entry)) invalidate();
+                return mvIndex();
+            }
             String filename=name(entry);
             boolean writing="write".equals(op)||"archive".equals(op)||"seed".equals(op);
             if(!writing && !"read".equals(op) && !"exists".equals(op) && !"remove".equals(op)) return "!";
@@ -226,11 +288,11 @@ public final class LinkedSaves {
             boolean indexRead=mv && "read".equals(op) && "global.rpgsave".equals(filename);
             if(indexRead) {
                 snapshot();
-                if(globalCached) return globalIndex;
+                return readIndex();
             }
             if(writing || "remove".equals(op)) invalidate();
             Uri dir=directory(writing);
-            if(dir==null) return indexRead?rememberIndex(""):"";
+            if(dir==null) return "";
             String parent=DocumentsContract.getDocumentId(dir);
             if("archive".equals(op)) {
                 Uri archive=lookup(parent,"Diffcut-Mobile-Legacy",true);
@@ -245,7 +307,7 @@ public final class LinkedSaves {
                 return "+";
             }
             Uri doc=active(parent,filename);
-            if(doc==null) return indexRead?rememberIndex(""):"";
+            if(doc==null) return "";
             if("remove".equals(op)) {
                 // Retain a user-recoverable previous file even for an intentional in-game deletion.
                 finalizeSwap(parent,filename);
@@ -254,8 +316,7 @@ public final class LinkedSaves {
                 rename(doc,previous);
                 return "+";
             }
-            String answer=JSONObject.quote(new String(bytes(doc),StandardCharsets.UTF_8));
-            return indexRead?rememberIndex(answer):answer;
+            return JSONObject.quote(new String(bytes(doc),StandardCharsets.UTF_8));
         } catch(Exception e) { return failed(e); }
     }
 }

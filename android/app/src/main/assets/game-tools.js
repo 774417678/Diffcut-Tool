@@ -5,6 +5,32 @@
     if (window.DiffcutTools) return;
 
     var speed = 1, noclip = false, speedPatched = false, noclipPatched = false;
+    var clickToMove = true, clickToMovePatched = false;
+    function installClickToMove(on) {
+        if (clickToMovePatched) return true;
+        var proto = window.Scene_Map && Scene_Map.prototype;
+        if (!proto || typeof proto.processMapTouch !== 'function') return false;
+        var processMapTouch = proto.processMapTouch;
+        proto.processMapTouch = function () {
+            if (!clickToMove) { this._touchCount = 0; return; }
+            return processMapTouch.apply(this, arguments);
+        };
+        clickToMove = !!on;
+        clickToMovePatched = true;
+        return true;
+    }
+    function setClickToMove(on) {
+        if (!clickToMovePatched) return null;
+        on = !!on;
+        if (on !== clickToMove && window.SceneManager && SceneManager._scene instanceof Scene_Map) {
+            SceneManager._scene._touchCount = 0;
+            if (!on && window.$gameTemp && typeof $gameTemp.clearDestination === 'function') {
+                $gameTemp.clearDestination();
+            }
+        }
+        clickToMove = on;
+        return clickToMove;
+    }
     function patchSpeed() {
         if (speedPatched || !window.SceneManager || typeof SceneManager.updateMain !== 'function') return;
         speedPatched = true;
@@ -81,6 +107,9 @@
     }
 
     window.DiffcutTools = {
+        installClickToMove: installClickToMove,
+        getClickToMove: function () { return clickToMovePatched ? clickToMove : null; },
+        setClickToMove: setClickToMove,
         setSpeed: function (n) {
             speed = Math.min(16, Math.max(1, Number(n) || 1));
             patch();

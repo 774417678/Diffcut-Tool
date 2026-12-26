@@ -16,6 +16,7 @@ final class DeltaImages {
     private final boolean nativePng=NativePng.available();
     private final java.util.concurrent.atomic.AtomicBoolean reported=new java.util.concurrent.atomic.AtomicBoolean();
     private final DeltaWork work;
+    final FrameResponses responses=new FrameResponses(Math.min(32L<<20,Runtime.getRuntime().maxMemory()/8));
     private final Map<String,Frame> frames=new HashMap<>();
     // Keep decoded bases separately so large output PNGs cannot evict hot bases.
     private final LruCache<String,DeltaCodec.Base> bases=new LruCache<String,DeltaCodec.Base>(20*1024*1024) {
@@ -121,20 +122,37 @@ final class DeltaImages {
         final String size;
         Raw(byte[] data,int w,int h) { this.data=data; size=w+"x"+h; }
     }
+    private static boolean direct(Frame f) {
+        return f.prefix.length==0 && f.color.length==0;
+    }
+    byte[] directNames() {
+        JSONArray names=new JSONArray();
+        for(Frame f:frames.values())if(direct(f))names.put(f.name);
+        return names.toString().getBytes(StandardCharsets.UTF_8);
+    }
     Raw raw(String path) throws IOException {
         Frame f=frames.get(path.toLowerCase(Locale.ROOT));
-        if(f==null || !(f.color.length==0 || (f.color.length==13 &&
-            ByteBuffer.wrap(f.color).getLong()==0x0000000173524742L && (f.color[8]&255)<=3))) return null;
-        return new Raw(work.frame("rgba:"+f.name,()->pixels(f)),f.width,f.height);
+        if(f==null || !direct(f))return null;
+        String key="rgba:"+f.name;
+        byte[] data=cache.get(key);
+        if(data==null)data=work.frame(key,16L*f.width*f.height,()->{
+            byte[] hit=cache.get(key);if(hit!=null)return hit;
+            byte[] rgba=pixels(f);
+            if(rgba.length<=cache.maxSize())cache.put(key,rgba);
+            if(reported.compareAndSet(false,true))Log.i("Diffcut","First delta frame verified (direct RGBA)");
+            return rgba;
+        });
+        return new Raw(data,f.width,f.height);
     }
     byte[] resolve(String path) throws IOException {
         if(!path.regionMatches(true,0,"img/",0,4)) return null;
         Frame f=frames.get(path.toLowerCase(Locale.ROOT)); if(f==null) return null;
         byte[] hit=cache.get(f.name); if(hit!=null) return hit;
-        return work.frame(f.name,()->{
+        return work.frame(f.name,24L*f.width*f.height,()->{
             byte[] cached=cache.get(f.name); if(cached!=null) return cached;
-            byte[] rgba=pixels(f);
-            byte[] packed=nativePng?NativePng.deflate(rgba,f.width,f.height):null;
+            byte[] rgba=cache.get("rgba:"+f.name);
+            if(rgba==null)rgba=pixels(f);
+            byte[] packed=nativePng?NativePng.deflate(rgba,f.width,f.height,responses.crowded()):null;
             byte[] data=packed==null?DeltaCodec.png(rgba,f.width,f.height,f.color,f.prefix):
                 DeltaCodec.packPng(packed,f.width,f.height,f.color,f.prefix);
             if(data.length<=cache.maxSize()) cache.put(f.name,data);

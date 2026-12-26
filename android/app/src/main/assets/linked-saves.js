@@ -3,7 +3,10 @@
     const bridge = window.DiffcutSaveFiles;
     if (!bridge || !window.StorageManager) return;
     const sm = StorageManager;
+    let opening, batch;
     const call = (op, name = '', value = '') => {
+        if (op === 'write' || op === 'remove' || op === 'seed') batch = null;
+        if (opening) opening.calls++;
         const result = bridge.access(op, name, value);
         if (result == null || result === '!') throw new Error('Diffcut: save directory operation failed');
         return result;
@@ -56,8 +59,28 @@
         }
         // Override the browser storage backend, not Utils.isNwjs() or isLocalMode().
         sm.saveToWebStorage = function(id, json) { prepare(); call('write', file(id), encode(json)); };
-        sm.loadFromWebStorage = function(id) { prepare(); return decode(read(file(id))); };
-        sm.webStorageExists = function(id) { prepare(); return !!call('exists', file(id)); };
+        // MV repeatedly parses the global index and probes *every* slot for each row.
+        // Share only immutable JSON + existence flags during this synchronous pass;
+        // keep engine/plugin filtering, fresh parsed objects and actual save reads intact.
+        let refresh = false;
+        sm.loadFromWebStorage = function(id) {
+            prepare();
+            if (id !== 0) return decode(read(file(id)));
+            if (!batch) {
+                const [raw, ids] = JSON.parse(call('mvIndex', refresh ? 'refresh' : ''));
+                const current = {json: decode(raw), ids: new Set(ids)};
+                refresh = false;
+                batch = current;
+                Promise.resolve().then(() => { if (batch === current) batch = null; });
+            }
+            return batch.json;
+        };
+        sm.webStorageExists = function(id) {
+            prepare();
+            const name = file(id);
+            if (batch && id > 0 && !batch.ids.has(-id)) return batch.ids.has(id);
+            return !!call('exists', name);
+        };
         const backups = new Map();
         const written = new Set();
         let inManualSave = false;
@@ -79,6 +102,26 @@
             if (value && (!inManualSave || written.has(id))) call('write', file(id), value);
             backups.delete(id);
         };
+        // Time the menu transition separately from deserializing an actual save.
+        if (window.SceneManager && SceneManager.goto && SceneManager.onSceneStart) {
+            const go = SceneManager.goto, start = SceneManager.onSceneStart;
+            SceneManager.goto = function(scene) {
+                if (scene && (scene === window.Scene_Load || scene === window.Scene_Save)) {
+                    batch = null;
+                    refresh = true;
+                }
+                opening = scene && scene === window.Scene_Load ? {time: performance.now(), calls: 0} : null;
+                return go.apply(this, arguments);
+            };
+            SceneManager.onSceneStart = function() {
+                const result = start.apply(this, arguments);
+                if (opening && this._scene instanceof Scene_Load) {
+                    console.log('Diffcut MV Scene_Load ms=' + Math.round(performance.now() - opening.time) + ' bridge=' + opening.calls);
+                    opening = null;
+                }
+                return result;
+            };
+        }
         const loadGame = DataManager.loadGame;
         DataManager.loadGame = function(id) {
             const start = performance.now();
@@ -144,21 +187,74 @@
     }
     // Boot invokes updateForageKeys before System.json exists. Migrate on first actual config/global load instead.
     sm.updateForageKeys = function() { this._forageKeysUpdated = true; return Promise.resolve(0); };
-    sm.saveToForage = function(name, zip) { return prepare().then(() => call('write', file(name), zip)); };
-    sm.loadFromForage = function(name) { return prepare().then(() => read(file(name))); };
+    async function writeFile(name, zip) {
+        const entry = file(name);
+        let answer;
+        if (typeof bridge.writeAsync === 'function') {
+            answer = await bridge.writeAsync(entry, zip);
+        } else if (typeof bridge.startWrite === 'function') {
+            const id = bridge.startWrite(entry, zip);
+            if (!id) throw new Error('Diffcut: save worker busy');
+            do {
+                await new Promise(resolve => setTimeout(resolve, 32));
+                answer = bridge.writeStatus(id);
+            } while (answer === '');
+        } else {
+            answer = call('write', entry, zip);
+        }
+        if (answer !== '+') throw new Error('Diffcut: save directory operation failed');
+        return answer;
+    }
+
+    // Serialize physical operations and entire payload/index pairs separately. A
+    // failed job rejects its own caller, not the queue behind it. Capture state at
+    // request time: an earlier autosave may still be flushing when the map changes.
+    let pending = 0, saving = 0, saveFailed = false;
+    window.DiffcutSaveState = () => pending ? 1 : saveFailed ? -1 : 0;
+    function serial() {
+        let tail;
+        const enqueue = task => {
+            pending++;
+            // Start the first async task inline so saveObject snapshots live game
+            // objects before the engine can mutate them again in the same frame.
+            const result = tail ? tail.then(task) : task();
+            const done = () => { pending--; if (tail === marker) tail = null; };
+            const marker = tail = result.then(done, done);
+            return result;
+        };
+        enqueue.idle = () => tail || Promise.resolve();
+        return enqueue;
+    }
+    const io = serial(), game = serial();
+    sm.saveToForage = (name, zip) => io(async () => { await prepare(); return writeFile(name, zip); });
+    sm.loadFromForage = name => game.idle().then(() => io(async () => {
+        await prepare(); return read(file(name));
+    }));
     sm.forageExists = function(name) { return !!call('exists', file(name)); };
-    sm.removeForage = function(name) { return prepare().then(() => call('remove', file(name))); };
+    sm.removeForage = name => game.idle().then(() => io(async () => {
+        await prepare(); return call('remove', file(name));
+    }));
     // Wait for both payload and global index before reporting success. Stock MZ does not await the latter.
     DataManager.saveGlobalInfo = function() { return sm.saveObject('global', this._globalInfo); };
     DataManager.saveGame = function(id) {
-        const contents = this.makeSaveContents();
-        return sm.saveObject(this.makeSavename(id), contents).then(() => {
-            const previous = this._globalInfo[id];
-            this._globalInfo[id] = this.makeSavefileInfo();
-            return this.saveGlobalInfo().then(() => 0, error => {
-                this._globalInfo[id] = previous;
+        const name = this.makeSavename(id);
+        let contents = this.makeSaveContents();
+        const info = this.makeSavefileInfo();
+        if (saving) contents = JsonEx.makeDeepCopy(contents);
+        saving++;
+        return game(async () => {
+            try {
+                await sm.saveObject(name, contents);
+                const previous = this._globalInfo[id];
+                this._globalInfo[id] = info;
+                try { await this.saveGlobalInfo(); }
+                catch (error) { this._globalInfo[id] = previous; throw error; }
+                saveFailed = false;
+                return 0;
+            } catch (error) {
+                saveFailed = true;
                 throw error;
-            });
+            } finally { saving--; }
         });
     };
 })();

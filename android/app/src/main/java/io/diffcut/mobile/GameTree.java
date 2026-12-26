@@ -120,6 +120,9 @@ final class GameTree {
             throw new FileNotFoundException();
         return dict;
     }
+    Uri videoUri(String path) throws IOException {
+        return document(find(path).id);
+    }
     long size(String path) throws IOException { return resource(path).size; }
     InputStream open(String path) throws IOException {
         InputStream in=resolver.openInputStream(document(resource(path).id));
