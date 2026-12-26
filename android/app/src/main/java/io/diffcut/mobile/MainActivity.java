@@ -279,7 +279,8 @@ public final class MainActivity extends Activity {
                 record.put("lastPlayed",System.currentTimeMillis());
                 saveManifest(); dirtyOrder=true;
             } catch(JSONException ignored) { }
-            startActivity(new Intent(this,PlayerActivity.class).putExtra("id",id).putExtra("tree",uri));
+            startActivity(new Intent(this,PlayerActivity.class).putExtra("id",id).putExtra("tree",uri)
+                .putExtra("exe",entry.optString("exe","")));
         });
         buttons.addView(new Space(this),dp(10),1);
         TextView padButton=action(buttons,"虚拟按键",false);padButton.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
@@ -289,6 +290,13 @@ public final class MainActivity extends Activity {
             TextView cut=action(buttons,entry.optBoolean("processed")?"已裁剪":"本地裁剪",false);
             cut.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
             cut.setOnClickListener(v->openCut(folder,entry.optBoolean("processed")));
+        }
+        if(!legacy) {
+            gap(panel,8);
+            String exe=entry.optString("exe","");
+            TextView exeButton=action(panel,"启动EXE   "+(exe.isEmpty()?"自动":exe),false);
+            exeButton.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);
+            exeButton.setOnClickListener(v->chooseExe(id,entry));
         }
         if(legacy) {
             gap(panel,10);action(panel,"移除快捷方式",false).setOnClickListener(v->new AlertDialog.Builder(this).setTitle("移除「"+folder+"」？")
@@ -344,6 +352,51 @@ public final class MainActivity extends Activity {
         Uri tree=Uri.parse(saved);
         startActivityForResult(new Intent(this,CutActivity.class).putExtra("tree",saved)
             .putExtra("dir",DocumentsContract.getTreeDocumentId(tree)).putExtra("source",folder),CUT);
+    }
+    private void chooseExe(String id,JSONObject entry) {
+        if(busy) return;
+        String uri=entry.optString("tree");
+        if(uri.isEmpty()) return;
+        worker.execute(()->{
+            List<String> exes; String error=null;
+            try { exes=GameTree.findExeFiles(MainActivity.this,Uri.parse(uri)); }
+            catch(Exception e) {
+                exes=null;
+                error=e.getMessage()==null?"无法读取游戏目录":e.getMessage();
+            }
+            final List<String> found=exes; final String message=error;
+            runOnUiThread(()->{
+                if(isFinishing() || isDestroyed()) return;
+                if(found==null) {
+                    Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if(found.isEmpty()) {
+                    Toast.makeText(this,"游戏目录内未找到 EXE 文件",Toast.LENGTH_LONG).show();
+                    return;
+                }
+                List<String> choices=new ArrayList<>();
+                choices.add("自动（默认）");
+                choices.addAll(found);
+                String current=entry.optString("exe","");
+                int checked=0;
+                for(int i=0;i<found.size();i++)
+                    if(found.get(i).equalsIgnoreCase(current)) {checked=i+1;break;}
+                new AlertDialog.Builder(this).setTitle("手动指定启动 EXE")
+                    .setSingleChoiceItems(choices.toArray(new String[0]),checked,(dialog,which)->{
+                        try {
+                            String selected=which==0?"":choices.get(which);
+                            if(selected.isEmpty()) entry.remove("exe"); else entry.put("exe",selected);
+                            manifest.put(id,entry);
+                            saveManifest();
+                        } catch(JSONException ignored) { }
+                        dialog.dismiss();
+                        drawLibrary();
+                        Toast.makeText(this,"下次启动游戏生效",Toast.LENGTH_SHORT).show();
+                    })
+                    .setNegativeButton("取消",null).show();
+            });
+        });
     }
     private void metadata(GameTree game,String id,JSONObject out) {
         try {
@@ -417,6 +470,7 @@ public final class MainActivity extends Activity {
                             .put("engine",game.engine).put("delta",game.delta).put("mtime",folder.mtime)
                             .put("processed",game.delta || game.exists("js/cgt-webp.json") || game.exists("js/cgt-audio.json") || game.shared());
                         if(prev!=null) entry.put("lastPlayed",prev.optLong("lastPlayed",0));
+                        if(prev!=null && prev.has("exe")) entry.put("exe",prev.optString("exe",""));
                         metadata(game,id,entry); found.put(id,entry);
                     } catch(IOException bad) { ignored++; }
                 }

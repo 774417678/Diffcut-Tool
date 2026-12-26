@@ -35,6 +35,7 @@ public final class PlayerActivity extends Activity {
         new Thread(()->{
             try {
                 GameTree tree=new GameTree(this,Uri.parse(getIntent().getStringExtra("tree")));
+                tree.mountExe(getIntent().getStringExtra("exe"));
                 String host="g"+id+".diffcut.invalid";
                 LinkedSaves link=tree.linkedSaves(message->runOnUiThread(()->{
                     if(!isFinishing()&&!isDestroyed() && !saveNotice) {
