@@ -6,6 +6,8 @@ import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Messenger;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import android.database.Cursor;
@@ -37,10 +39,21 @@ public final class MainActivity extends Activity {
         @Override protected int sizeOf(String k, Bitmap b) { return b.getByteCount(); }
     };
     private static final String AUTH="com.android.externalstorage.documents", START="primary:";
-    private static final int CUT=42;
     private final Map<String,JSONObject> games=new LinkedHashMap<>();
+    private final Set<String> measuring=new HashSet<>();
     private SharedPreferences settings;
-    private boolean busy,showLegacy,checkingUpdate;
+    private boolean busy,showLegacy,checkingUpdate,resumed,pendingCutRescan;
+    private FrameLayout root;
+    private CutWindow cutWindow;
+    private Messenger cutService;
+    private ServiceConnection cutConnection;
+    private boolean cutBound,restoreCut,restoreCutCollapsed;
+    private CutSpec pendingCut;
+
+    private static final class CutSpec {
+        final String tree,dir,source;
+        CutSpec(String tree,String dir,String source) { this.tree=tree; this.dir=dir; this.source=source; }
+    }
     private String installedVersion() {
         try {return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
         catch(android.content.pm.PackageManager.NameNotFoundException e) {return "未知";}
@@ -122,9 +135,16 @@ public final class MainActivity extends Activity {
         details=new ScrollView(this);details.setFillViewport(true);details.setOverScrollMode(View.OVER_SCROLL_NEVER);
         details.setBackground(pill(Color.WHITE,18));detail=column();detail.setGravity(Gravity.CENTER_VERTICAL);
         details.addView(detail);panels.addView(details,new LinearLayout.LayoutParams(0,-1,compact?61:66));
-        setContentView(page);
+        root=new FrameLayout(this);
+        root.addView(page,new FrameLayout.LayoutParams(-1,-1));
+        setContentView(root);
+        if(state!=null) {
+            restoreCut=state.getBoolean("cutVisible",false);
+            restoreCutCollapsed=state.getBoolean("cutCollapsed",false);
+        }
         String uri=settings.getString("tree",null);
         if(uri!=null) scan(Uri.parse(uri),false); else drawLibrary();
+        if(restoreCut) ensureCutBound();
     }
     private void spacer(LinearLayout parent) { parent.addView(new Space(this),new LinearLayout.LayoutParams(0,1,1)); }
     private void oneLine(TextView t) { t.setSingleLine(); t.setEllipsize(android.text.TextUtils.TruncateAt.END); }
@@ -220,6 +240,18 @@ public final class MainActivity extends Activity {
         }
     }
     @Override public void onBackPressed(){
+        if(cutWindow!=null) {
+            if(!cutWindow.isCollapsed()) {cutWindow.setCollapsed(true);return;}
+            if(cutWindow.isBusy()) {
+                new AlertDialog.Builder(this).setTitle("取消裁剪？")
+                    .setMessage("正在裁剪并清理临时副本，取消后留在当前页面。")
+                    .setNegativeButton("继续裁剪",null)
+                    .setPositiveButton("取消裁剪",(d,i)->cutWindow.cancel()).show();
+                return;
+            }
+            closeCutWindow(true);
+            return;
+        }
         if(single && showDetail){showDetail=false;drawLibrary();}else super.onBackPressed();
     }
     private void drawLibrary() {
@@ -302,6 +334,13 @@ public final class MainActivity extends Activity {
         gap(panel,5);TextView main=text(panel,name,compact?21:28,INK,true);main.setMaxLines(2);main.setEllipsize(android.text.TextUtils.TruncateAt.END);
         gap(panel,4);TextView path=text(panel,(legacy?"旧版快捷方式  /  ":libraryLabel()+"  /  ")+folder,13,MUTED,false);
         oneLine(path);path.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        if(!legacy) {
+            String label=entry.optBoolean("measured",false)
+                ?SizeFormat.bytes(entry.optLong("bytes",0))+"  ·  "+SizeFormat.files(entry.optLong("files",0))
+                :entry.optBoolean("measureFailed",false)?"无法统计大小":"正在统计大小…";
+            text(panel,"大小   "+label,13,MUTED,false);
+            if(!entry.optBoolean("measured",false) && !entry.optBoolean("measureFailed",false)) measure(id,entry);
+        }
         gap(panel,compact?16:26);
         TextView play=action(panel,"▶   开始游戏",true);play.setTextSize(17);play.setMinHeight(dp(compact?48:56));
         play.setOnClickListener(v->{
@@ -374,9 +413,101 @@ public final class MainActivity extends Activity {
         }
         String saved=settings.getString("tree",null);
         if(saved==null || readOnly) {pick();return;}
-        Uri tree=Uri.parse(saved);
-        startActivityForResult(new Intent(this,CutActivity.class).putExtra("tree",saved)
-            .putExtra("dir",DocumentsContract.getTreeDocumentId(tree)).putExtra("source",folder),CUT);
+        if(cutWindow!=null) {
+            if(cutWindow.isBusy()) {
+                cutWindow.bringToFront();
+                cutWindow.expand();
+                Toast.makeText(this,"已有裁剪任务正在进行",Toast.LENGTH_SHORT).show();
+                return;
+            }
+            closeCutWindow(true);
+        }
+        pendingCut=new CutSpec(saved,DocumentsContract.getTreeDocumentId(Uri.parse(saved)),folder);
+        if(cutService!=null) startPendingCut(); else ensureCutBound();
+    }
+    private final CutWindow.Listener cutListener=new CutWindow.Listener() {
+        @Override public void onCutFinished(boolean success) {
+            if(!success) return;
+            pendingCutRescan=true;
+            maybeRescanAfterCut();
+        }
+        @Override public void onCutClosed(CutWindow window) {
+            window.release();
+            if(window.getParent() instanceof ViewGroup) ((ViewGroup)window.getParent()).removeView(window);
+            if(cutWindow==window) cutWindow=null;
+            restoreCut=false;
+        }
+    };
+    private void startPendingCut() {
+        if(pendingCut==null || cutService==null) return;
+        CutSpec spec=pendingCut;pendingCut=null;
+        if(cutWindow!=null) closeCutWindow(true);
+        CutWindow window=new CutWindow(this,cutService,cutListener);
+        cutWindow=window;
+        window.attach(root);
+        window.prepare(spec.tree,spec.dir,spec.source);
+    }
+    private void closeCutWindow(boolean clearService) {
+        if(cutWindow==null) return;
+        CutWindow window=cutWindow;
+        cutWindow=null;
+        window.close(clearService);
+    }
+    private void ensureCutBound() {
+        if(cutBound) return;
+        cutConnection=new ServiceConnection() {
+            @Override public void onServiceConnected(ComponentName name,IBinder binder) {
+                cutService=new Messenger(binder);
+                if(pendingCut!=null) {restoreCut=false;startPendingCut();}
+                else if(restoreCut) {
+                    restoreCut=false;
+                    if(cutWindow!=null) closeCutWindow(false);
+                    CutWindow window=new CutWindow(MainActivity.this,cutService,cutListener);
+                    cutWindow=window;
+                    window.attach(root);
+                    if(restoreCutCollapsed) window.setCollapsed(true);
+                    window.query();
+                }
+            }
+            @Override public void onServiceDisconnected(ComponentName name) {
+                cutService=null;
+                if(cutWindow!=null) cutWindow.serviceDisconnected();
+            }
+        };
+        cutBound=bindService(new Intent(this,CutService.class),cutConnection,BIND_AUTO_CREATE);
+        if(!cutBound) {
+            cutConnection=null;pendingCut=null;restoreCut=false;
+            Toast.makeText(this,"无法启动本地裁剪服务",Toast.LENGTH_LONG).show();
+        }
+    }
+    private void maybeRescanAfterCut() {
+        if(!pendingCutRescan || !resumed || busy || isFinishing() || isDestroyed()) return;
+        String saved=settings.getString("tree",null);
+        pendingCutRescan=false;
+        if(saved!=null) scan(Uri.parse(saved),false);
+    }
+    private void measure(String id,JSONObject entry) {
+        if(measuring.contains(id)) return;
+        String uri=entry.optString("tree");
+        if(uri.isEmpty()) return;
+        measuring.add(id);JSONObject target=entry;
+        worker.execute(()->{
+            GameTree.SizeStats measured=null;
+            try { measured=new GameTree(MainActivity.this,Uri.parse(uri)).sizeStats(); }
+            catch(Exception ignored) { }
+            final GameTree.SizeStats stats=measured;
+            runOnUiThread(()->{
+                measuring.remove(id);
+                if(isDestroyed()) return;
+                try {
+                    if(stats!=null) {
+                        target.put("bytes",stats.bytes);target.put("files",stats.files);target.put("measured",true);
+                        saveManifest();
+                    } else target.put("measureFailed",true);
+                } catch(JSONException ignored) { }
+                if(id.equals(selected)) drawLibrary();
+            });
+        });
     }
     private void metadata(GameTree game,String id,JSONObject out) {
         try {
@@ -399,18 +530,12 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if(request==CUT) {
-            if(result==RESULT_OK) {
-                String saved=settings.getString("tree",null);
-                if(saved!=null) scan(Uri.parse(saved),false);
-            }
-            return;
-        }
         if(request!=1 || result!=RESULT_OK || data==null || data.getData()==null) return;
         scan(data.getData(),true);
     }
     @Override protected void onResume() {
         super.onResume();
+        resumed=true;
         if(!busy && !games.isEmpty()){
             String saved=settings.getString("tree",null);
             boolean read=false,write=false;
@@ -426,6 +551,16 @@ public final class MainActivity extends Activity {
             if(!read || readOnly!=nowReadOnly){readOnly=nowReadOnly;drawLibrary();}
         }
         if(dirtyOrder) { dirtyOrder=false; sortGames(); drawLibrary(); }
+        maybeRescanAfterCut();
+    }
+    @Override protected void onPause() {
+        resumed=false;
+        super.onPause();
+    }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean("cutVisible",cutWindow!=null);
+        state.putBoolean("cutCollapsed",cutWindow!=null && cutWindow.isCollapsed());
     }
     private void scan(Uri tree,boolean first) { scan(tree,first,false); }
     private void scan(Uri tree,boolean first,boolean force) {
@@ -501,6 +636,7 @@ public final class MainActivity extends Activity {
                 }else if(!first){games.clear();readOnly=false;showDetail=false;}
                 scanFailed=!ok;busy=false;status=result;drawLibrary();
                 if(ok && force && !result.isEmpty())Toast.makeText(this,result,Toast.LENGTH_SHORT).show();
+                if(pendingCutRescan) maybeRescanAfterCut();
             });
         });
     }
@@ -559,5 +695,13 @@ public final class MainActivity extends Activity {
         dialog.link(more,"检查移动端更新","Diffcut Tool   /   "+installedVersion(),this::checkMobileUpdate);
         dialog.show();
     }
-    @Override protected void onDestroy() { worker.shutdownNow(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        if(cutWindow!=null) {cutWindow.release();cutWindow=null;}
+        if(cutBound) {
+            try {unbindService(cutConnection);} catch(RuntimeException ignored) { }
+            cutBound=false;cutConnection=null;cutService=null;
+        }
+        worker.shutdownNow();
+        super.onDestroy();
+    }
 }

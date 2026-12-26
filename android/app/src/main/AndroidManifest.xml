@@ -4,15 +4,14 @@
     <application android:label="Diffcut Tool" android:icon="@drawable/icon" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:hardwareAccelerated="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name=".MainActivity" android:screenOrientation="sensorLandscape" android:exported="true">
+        <activity android:name=".MainActivity" android:screenOrientation="sensorLandscape" android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <activity android:name=".CutActivity" android:exported="false" android:process=":cut"
-            android:screenOrientation="sensorLandscape"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize"/>
+        <service android:name=".CutService" android:exported="false" android:process=":cut"/>
         <activity android:name=".PadEditor" android:exported="false" android:screenOrientation="sensorLandscape"
             android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"/>
         <activity android:name=".PlayerActivity" android:screenOrientation="sensorLandscape" android:exported="false"

@@ -124,6 +124,32 @@ final class GameTree {
         return document(find(path).id);
     }
     long size(String path) throws IOException { return resource(path).size; }
+    static final class SizeStats {
+        final long bytes,files;
+        SizeStats(long bytes,long files) { this.bytes=bytes; this.files=files; }
+    }
+    /** Sum the whole game folder (original plus any generated files) without reading file bodies. */
+    SizeStats sizeStats() throws IOException {
+        long bytes=0,files=0;
+        ArrayDeque<String> pending=new ArrayDeque<>();
+        pending.add(folder);
+        String[] cols={Document.COLUMN_DOCUMENT_ID,Document.COLUMN_MIME_TYPE,Document.COLUMN_SIZE};
+        while(!pending.isEmpty()) {
+            String parent=pending.removeFirst();
+            Uri list=DocumentsContract.buildChildDocumentsUriUsingTree(tree,parent);
+            try (Cursor c=resolver.query(list,cols,null,null,null)) {
+                if(c==null) throw new IOException("目录读取失败");
+                while(c.moveToNext()) {
+                    if(Document.MIME_TYPE_DIR.equals(c.getString(1))) pending.addLast(c.getString(0));
+                    else {
+                        files++;
+                        if(!c.isNull(2) && c.getLong(2)>0) bytes+=c.getLong(2);
+                    }
+                }
+            }
+        }
+        return new SizeStats(bytes,files);
+    }
     InputStream open(String path) throws IOException {
         InputStream in=resolver.openInputStream(document(resource(path).id));
         if(in==null) throw new FileNotFoundException(path);
