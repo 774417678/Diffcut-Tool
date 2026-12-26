@@ -97,6 +97,19 @@ final class PanelDialog extends Dialog {
         LinearLayout row=row(list,title,hint);row.addView(label(getContext(),"›",23,ACCENT,true));
         row.setFocusable(true);row.setOnClickListener(v->click.run());
     }
+    void button(LinearLayout list,String title,String hint,Runnable click){
+        Context c=getContext();
+        if(list.getChildCount()>0){View line=new View(c);line.setBackgroundColor(0xffedeaf3);list.addView(line,-1,dp(1));}
+        TextView b=label(c,title,16,Color.WHITE,true);
+        b.setGravity(Gravity.CENTER);b.setMinHeight(dp(48));b.setBackground(feedback(c,ACCENT));
+        b.setFocusable(true);b.setOnClickListener(v->click.run());
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        lp.topMargin=dp(14);lp.bottomMargin=dp(4);list.addView(b,lp);
+        if(!hint.isEmpty()){
+            TextView sub=label(c,hint,13,GRAY,false);sub.setGravity(Gravity.CENTER);
+            sub.setPadding(0,dp(4),0,dp(6));list.addView(sub);
+        }
+    }
     void toggle(LinearLayout list,String title,String hint,boolean checked,java.util.function.Consumer<Boolean> change){
         LinearLayout row=row(list,title,hint);Switch sw=new Switch(getContext());sw.setChecked(checked);
         int[][] states={{android.R.attr.state_checked},{}};

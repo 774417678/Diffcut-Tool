@@ -17,6 +17,7 @@ final class GameClient extends WebViewClient {
     private final byte[] translation;
     private final byte[] saveScript;
     private final byte[] toolsScript;
+    private final byte[] fpsScript;
     volatile boolean clickToMove=true;
     GameClient(GameTree tree,String host,android.content.res.AssetManager assets) throws Exception {
         this(tree,host,assets,false,false);
@@ -45,6 +46,7 @@ final class GameClient extends WebViewClient {
         embedded=host.endsWith(".localhost");
         saveScript=linkSaves?asset(assets,"linked-saves.js"):null;
         toolsScript=tools?asset(assets,"game-tools.js"):null;
+        fpsScript=asset(assets,"fps.js");
         // MZ loads the same file once as a script and once as a dedicated Worker.
         // Only this game's exact decoder URL is added, not self, other games or remote origins.
         workerSources="MZ".equals(tree.engine)?"blob: https://"+host+"/js/libs/vorbisdecoder.js":"blob:";
@@ -99,18 +101,20 @@ final class GameClient extends WebViewClient {
             byte[] source=DeltaImages.read(tree,path,2*1024*1024);
             return append(source,"if(window.DiffcutLinkDrill) window.DiffcutLinkDrill();".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
-        if(images!=null && path.equalsIgnoreCase("index.html") && tree.size(path)<=2*1024*1024) {
+        if(path.equalsIgnoreCase("index.html") && tree.size(path)>=0 && tree.size(path)<=2*1024*1024) {
             byte[] html=DeltaImages.read(tree,path,2*1024*1024);
-            // Desktop DCTool export hands off to Node. Our image layer already resolves the index.
-            String page=new String(html,java.nio.charset.StandardCharsets.ISO_8859_1);
-            int start=page.indexOf("<script id=\"diffcut-external-v1\">");
-            int end=page.indexOf("</script>",start);
-            if(start>=0 && end>start && end-start<2048) {
-                String tag=page.substring(start,end);
-                if(tag.contains("process.env.DIFFCUT_RPG_HOME") && tag.contains("'delta-bridge.js')).attach(window)"))
-                    return (page.substring(0,start)+page.substring(end+9)).getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+            if(images!=null) {
+                // Desktop DCTool export hands off to Node. Our image layer already resolves the index.
+                String page=new String(html,java.nio.charset.StandardCharsets.ISO_8859_1);
+                int start=page.indexOf("<script id=\"diffcut-external-v1\">");
+                int end=page.indexOf("</script>",start);
+                if(start>=0 && end>start && end-start<2048) {
+                    String tag=page.substring(start,end);
+                    if(tag.contains("process.env.DIFFCUT_RPG_HOME") && tag.contains("'delta-bridge.js')).attach(window)"))
+                        html=(page.substring(0,start)+page.substring(end+9)).getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+                }
             }
-            return html;
+            return injectFps(html);
         }
         if(path.equalsIgnoreCase("MV".equals(tree.engine)?"js/rpg_core.js":"js/rmmz_core.js")
                 && tree.size(path)>=0 && tree.size(path)<=4*1024*1024) {
@@ -187,6 +191,17 @@ final class GameClient extends WebViewClient {
         result[source.length]='\n';result[source.length+1]=';';
         System.arraycopy(script,0,result,source.length+2,script.length);
         return result;
+    }
+    private byte[] injectFps(byte[] html) {
+        if(fpsScript==null) return html;
+        String page=new String(html,java.nio.charset.StandardCharsets.ISO_8859_1);
+        String lower=page.toLowerCase(Locale.ROOT);
+        int at=lower.indexOf("<script");
+        if(at<0) at=lower.indexOf("</body>");
+        if(at<0) at=page.indexOf('>')+1;
+        if(at<=0) return html;
+        String tag="<script>"+new String(fpsScript,java.nio.charset.StandardCharsets.UTF_8)+"</script>";
+        return (page.substring(0,at)+tag+page.substring(at)).getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
     }
     private boolean local(Uri u) { return "https".equals(u.getScheme()) && host.equals(u.getEncodedAuthority()); }
     @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r) { return !local(r.getUrl()); }

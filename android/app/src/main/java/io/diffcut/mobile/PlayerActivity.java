@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.view.*;
 import android.webkit.*;
 import android.widget.*;
+import android.content.SharedPreferences;
 import android.content.Intent;
 
 public final class PlayerActivity extends Activity {
@@ -28,6 +29,21 @@ public final class PlayerActivity extends Activity {
     private GameClient resources;
     private Dialog screening;
     private boolean resumeAfterPreview;
+    private TextView fpsView;
+    private boolean showFps;
+    private final Runnable fpsTicker=new Runnable() {
+        @Override public void run() {
+            if(!showFps || scripts==null) return;
+            scripts.evaluateJavascript("typeof window.DiffcutFps==='function'?window.DiffcutFps():-1",raw->{
+                if(fpsView!=null && showFps) {
+                    double value=-1;
+                    try { value=Double.parseDouble(raw); } catch(Exception ignored) { }
+                    fpsView.setText(value<0?"FPS --":String.format(java.util.Locale.ROOT,"%.1f FPS",value));
+                }
+                if(showFps && scripts!=null) monitor.postDelayed(fpsTicker,500);
+            });
+        }
+    };
 
     private void resumeGameView() {
         if (resumeAfterPreview && screening == null && scripts != null && hasWindowFocus()) {
@@ -216,6 +232,17 @@ public final class PlayerActivity extends Activity {
         pad.show(PadConfig.load(this,id));
         menu=new MenuHandle(this,layer,this::options);
         layout.addView(menu);
+        showFps=getSharedPreferences("workspace",MODE_PRIVATE).getBoolean("showFps",false);
+        fpsView=new TextView(this);
+        fpsView.setText("FPS --"); fpsView.setTextSize(12); fpsView.setTextColor(Color.WHITE);
+        fpsView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        fpsView.setPadding(dp(8),dp(4),dp(8),dp(4));
+        fpsView.setBackground(PanelDialog.round(this,0x99000000,8));
+        fpsView.setClickable(false); fpsView.setFocusable(false);
+        fpsView.setVisibility(showFps?View.VISIBLE:View.GONE);
+        FrameLayout.LayoutParams fpsParams=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.LEFT);
+        fpsParams.setMargins(dp(8),dp(8),0,0);
+        layer.addView(fpsView,fpsParams);
         if(embedded) {
             engine.view.requestFocus();
             engine.load(server.entry());
@@ -225,6 +252,7 @@ public final class PlayerActivity extends Activity {
         }
         monitor.postDelayed(()->checkFrame(token),900);
         monitor.postDelayed(()->stalled(token),45000);
+        if(showFps) monitor.post(fpsTicker);
     }
 
     private void checkFrame(int token) {
@@ -324,11 +352,13 @@ public final class PlayerActivity extends Activity {
         dialog.link(controls,"编辑按键","预设布局、导入与导出",()->{
             dialog.dismiss();startActivityForResult(new Intent(this,PadEditor.class).putExtra("id",id),7);
         });
-        dialog.link(controls,"返回游戏库","请先在游戏中存档",()->{dialog.dismiss();leaveGame();});
+        dialog.button(controls,"退出游戏","请先在游戏中存档",()->{dialog.dismiss();leaveGame();});
         if(toolsPanel==null)toolsPanel=new ToolsPanel(this,scripts);
         ToolsPanel tools=toolsPanel;
         dialog.addPage("修改工具",tools,tools::reloadMaps);
         LinearLayout render=dialog.page("渲染与视频");
+        SharedPreferences prefs=getSharedPreferences("workspace",MODE_PRIVATE);
+        dialog.toggle(render,"显示帧率","在画面左上角显示当前 FPS",prefs.getBoolean("showFps",false),this::setShowFps);
         dialog.link(render,"渲染模式","当前："+RendererSettings.label(plan.current)+"，更改后下次启动生效",()->renderer.choose(this));
         dialog.link(render,"渲染诊断","场景、画布与图形状态",this::diagnostics);
         dialog.link(render,"最近视频","原生播放器预览（实验）",()->{dialog.dismiss();chooseVideo();});
@@ -337,6 +367,16 @@ public final class PlayerActivity extends Activity {
             if(optionsDialog==dialog)optionsDialog=null;
         });
         dialog.show();
+    }
+    private void setShowFps(boolean on) {
+        showFps=on;
+        getSharedPreferences("workspace",MODE_PRIVATE).edit().putBoolean("showFps",on).apply();
+        monitor.removeCallbacks(fpsTicker);
+        if(fpsView!=null) {
+            fpsView.setText("FPS --");
+            fpsView.setVisibility(on?View.VISIBLE:View.GONE);
+        }
+        if(on && scripts!=null && fpsView!=null) monitor.post(fpsTicker);
     }
     private void leaveGame() {
         if(saves==null || scripts==null || !"MZ".equals(mounted.engine)) { finish(); return; }
@@ -455,11 +495,13 @@ public final class PlayerActivity extends Activity {
         if(engine!=null) engine.active(active);
         else if(web!=null) { if(active) web.onResume(); else web.onPause(); }
     }
-    @Override protected void onPause() { resumed=false; if(screening!=null) screening.dismiss(); releaseKeys(); if(scripts!=null) setPlaying(false); super.onPause(); }
-    @Override protected void onResume() { super.onResume(); resumed=true; if(saves!=null) saves.refreshOnResume(); if(scripts!=null) setPlaying(true); }
+    @Override protected void onPause() { monitor.removeCallbacks(fpsTicker); resumed=false; if(screening!=null) screening.dismiss(); releaseKeys(); if(scripts!=null) setPlaying(false); super.onPause(); }
+    @Override protected void onResume() { super.onResume(); resumed=true; if(saves!=null) saves.refreshOnResume(); if(scripts!=null) setPlaying(true); if(showFps && scripts!=null) monitor.post(fpsTicker); }
     private void releaseRenderer() {
         if(optionsDialog!=null){optionsDialog.dismiss();optionsDialog=null;}
         menu=null;
+        monitor.removeCallbacks(fpsTicker);
+        fpsView=null;
         releaseKeys();
         scripts=null;
         pad=null;
