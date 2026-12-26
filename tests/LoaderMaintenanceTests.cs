@@ -9,6 +9,15 @@ internal static class LoaderMaintenanceTests {
         var root=Path.Combine(Path.GetTempPath(),"dt-loader-test-"+Guid.NewGuid().ToString("N"));
         var bundled=DeltaLoaderMaintenance.Bundled(args[0]);
         try {
+            Directory.CreateDirectory(root);
+            var modified=Path.Combine(root,"modified.js");
+            File.WriteAllText(modified,File.ReadAllText(args[0])+"\n// unknown change");
+            try {DeltaLoaderMaintenance.Bundled(modified);throw new Exception("accepted an unknown update source");}
+            catch(IOException) {}
+            if(args.Length==1) {
+                Console.WriteLine("Bundled loader accepted, modified update source rejected");
+                return;
+            }
             foreach(var mv in new[]{true,false}) {
                 var dir=Path.Combine(root,mv?"MV":"MZ");var web=mv?Path.Combine(dir,"www"):dir;var js=Path.Combine(web,"js");
                 Directory.CreateDirectory(Path.Combine(js,"cgt-png"));

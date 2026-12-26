@@ -12,17 +12,44 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("2.7.3.0")]
+[assembly: AssemblyVersion("2.8.1.0")]
 public class Game {
  public string exe,name,engine,kind;
- public double? Ratio {get;private set;}
- public string QueueLabel {get{return name+"   /   "+engine;}}
+ public long OriginalBytes {get;private set;}
+ public long PackedBytes {get;private set;}
+ public double? Ratio {get{return OriginalBytes>0 ? (double?)PackedBytes/OriginalBytes*100 : null;}}
+ internal bool NtfsEnabled;
+ internal string UnityCodec;
+ internal long UnityStamp;
+ internal bool UnityPacked {get{return kind=="UnityFS" || kind=="Unity Delta";}}
+ internal string DisplayKind {get{
+  if(NtfsEnabled)return kind+" · NTFS";
+  if(!UnityPacked)return kind;
+  if(String.IsNullOrEmpty(UnityCodec))return kind=="Unity Delta"?"图片差分":"已打包";
+  return UnityCodec+(kind=="Unity Delta"?" · 差分":"");
+ }}
+ internal string DisplayName {get{
+  if(String.IsNullOrEmpty(UnityCodec) || name!=Path.GetFileName(Root))return name;
+  // Leave the on-disk folder and user-defined titles alone.
+  return System.Text.RegularExpressions.Regex.Replace(name,@"-Unity(FS|-Delta)(?=( \(\d+\))?$)",
+      "-"+UnityCodec+(kind=="Unity Delta"?"-Delta":""),System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+ }}
+ internal static string WithoutPackSuffix(string value) {
+  return System.Text.RegularExpressions.Regex.Replace(value,@"-(UnityFS|Unity-Delta|(?:LZMA|LZ4HC|LZ4)(?:-Delta)?)(?=( \(\d+\))?$)","",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+ }
+ internal string Title {get{
+  if(!UnityPacked || name!=Path.GetFileName(Root))return name;
+  var title=WithoutPackSuffix(name);
+  return String.IsNullOrWhiteSpace(title)?name:title;
+ }}
+ public string QueueLabel {get{return Title+"   /   "+engine;}}
  public string Root {get{return Path.GetDirectoryName(exe);}}
  public bool Has(string x){return File.Exists(Path.Combine(Root,x));}
  public static Game Read(string path,string title=null){
   var g=new Game{exe=Path.GetFullPath(path),engine="Windows",kind="原版"};var d=g.Root;g.name=title??Path.GetFileName(d);
   var data=Path.GetFileNameWithoutExtension(path)+"_Data";
-  if(Directory.Exists(Path.Combine(d,data))){g.engine="Unity";if(g.Has(data+"/data.unity3d"))g.kind="UnityFS";}
+  if(Directory.Exists(Path.Combine(d,".diffcut-unity",data))){g.engine="Unity";g.kind="Unity Delta";}
+  else if(Directory.Exists(Path.Combine(d,data))){g.engine="Unity";if(g.Has(data+"/data.unity3d"))g.kind="UnityFS";}
   else if(g.Has("js/rmmz_core.js")||g.Has("www/js/rmmz_core.js"))g.engine="MZ";
   else if(g.Has("www/js/rpg_core.js")||g.Has("js/rpg_core.js"))g.engine="MV";
   else if(g.Has(".diffcut-rgss/index.json")){
@@ -44,7 +71,14 @@ public class Game {
    if(g.Shared)g.kind=g.kind=="原版"?"公共 NW.js":g.kind+" + 公共 NW.js";
   }
   if(g.kind=="原版"&&(g.Has("Start-RVF.cmd")||g.Has("Audio.rvf")||g.Has("game.rvf")))g.kind="RVF";
-  g.Ratio=CompressionRatio.Read(d);
+  if(g.UnityPacked){
+   var archive=g.kind=="Unity Delta"?Path.Combine(d,".diffcut-unity",data,"data.unity3d.dcu"):Path.Combine(d,data,"data.unity3d");
+   g.UnityStamp=File.GetLastWriteTimeUtc(File.Exists(archive)?archive:Path.GetDirectoryName(archive)).Ticks;
+  }
+  long before,after;
+  CompressionRatio.Read(d,out before,out after);
+  g.OriginalBytes=before;g.PackedBytes=after;
+  g.NtfsEnabled=g.kind=="原版" && File.Exists(g.exe) && (File.GetAttributes(g.exe)&FileAttributes.Compressed)!=0;
   return g;
  }
  public const string Marker=".diffcut-nw";
@@ -105,6 +139,13 @@ public class Game {
    p.Arguments="\"--user-data-dir="+Path.Combine(profile,"profile")+"\"";
    if(Shared)p.Arguments+=" \""+Root+"\"";
   }
+  if(kind=="Unity Delta"){
+   p.FileName=Library.Python;
+   p.WorkingDirectory=Library.Base;
+   p.Arguments="-I -B -X utf8 unity.py --play";
+   p.EnvironmentVariables["DCT_UNITY_ENTRY"]=exe;
+   p.CreateNoWindow=true;
+  }
   if(kind=="RVF"){
    if(!Has(Route())||(!Has("Audio.rvf")&&!Has("game.rvf")))throw new IOException("缺少 RVF 启动器或资源包。");
    if(Route()=="launch.py"){p.FileName=Library.Python;p.Arguments="-B -u launch.py";p.CreateNoWindow=true;p.EnvironmentVariables.Remove("PYTHONHOME");p.EnvironmentVariables.Remove("PYTHONPATH");}
@@ -150,14 +191,15 @@ public partial class Library : Form {
     static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
     readonly List<Game> games = new List<Game>();
     readonly List<Game> queue = new List<Game>();
-    readonly ListBox list = new ListBox(), jobs = new ListBox();
+    readonly GameList list = new GameList();
+    readonly ListBox jobs = new ListBox();
     readonly TextBox search = new TextBox(), log = new TextBox();
     readonly System.Threading.CancellationTokenSource update = new System.Threading.CancellationTokenSource();
     readonly CheckBox share = new CheckBox { Text = "共享 NW.js", BackColor=Color.Transparent, Cursor=Cursors.Hand };
     readonly Pick codec = new Pick(Presets.Unity), rpg = new Pick(Presets.Rpg);
     readonly ProgressBar progress = new ProgressBar { MarqueeAnimationSpeed=28 };
     readonly Timer refresh = new Timer { Interval = 900 };
-    Button play, folder, compress, copy, discard, preview, restore, runAll, translation;
+    Button play, folder, repack, enableCompression, compress, copy, discard, preview, restore, runAll, translation;
     bool busy;
 
     public Library() {
@@ -173,7 +215,7 @@ public partial class Library : Form {
             storage = StoragePaths.Load(); storage.Validate();
         } catch (Exception ex) {
             MessageBox.Show("存储目录不可用，请重新选择。\r\n" + ex.Message, Text);
-            using (var dialog = new SettingsDialog(new StoragePaths())) {
+            using (var dialog = new SettingsDialog(storage)) {
                 if (dialog.ShowDialog() != DialogResult.OK) throw new IOException("未选择可用的存储目录。");
                 storage = dialog.Result;
             }
@@ -187,14 +229,15 @@ public partial class Library : Form {
         }
         refresh.Tick += (s,e) => { ApplyTheme(false); RefreshInBackground(); OfferEmbeddedLoaderUpdate(); };
         Shown += async (s,e) => {
-            ApplyTheme(true); RefreshLibrary(); refresh.Start();
+            ApplyTheme(true); RefreshLibrary(); refresh.Start(); SyncAgent();
             CheckEmbeddedLoaders();
             if (!storage.updates) return;
+            RefreshAnnouncements();
             var token = update.Token;
             var latest = await Task.Run(() => UpdateCheck.CheckAsync(token));
             if (latest == null || token.IsCancellationRequested || IsDisposed || Disposing) return;
             if (!storage.updates) return;
-            ButtonAt("发现新版 v" + latest, 298, 20, 184, () =>
+            ButtonAt("发现新版 v" + latest, 284, 19, 150, () =>
                 Upgrade(latest), "active");
         };
         FormClosing += (s,e) => { if (busy) { e.Cancel = true; Error(running!=null?"请先点「中断处理」，待清理完成后关闭。":"请等当前游戏维护完成后关闭。"); } };
@@ -275,28 +318,61 @@ public partial class Library : Form {
     }
     void ApplyScan(List<Game> fresh) {
         if(fresh==null)return;
-        if (fresh.Count == games.Count && fresh.Zip(games, (a,b) => Paths.Equals(a.exe,b.exe) && a.name == b.name && a.engine == b.engine && a.kind == b.kind && a.Ratio == b.Ratio).All(equal => equal)) return;
+        if (fresh.Count == games.Count && fresh.Zip(games, (a,b) => Paths.Equals(a.exe,b.exe) && a.name == b.name && a.engine == b.engine && a.kind == b.kind && a.NtfsEnabled == b.NtfsEnabled && a.UnityStamp == b.UnityStamp && a.OriginalBytes == b.OriginalBytes && a.PackedBytes == b.PackedBytes).All(equal => equal)) return;
+        var previous=games.Where(g=>g.UnityPacked).ToDictionary(g=>g.exe,Paths);
+        foreach(var game in fresh.Where(g=>g.UnityPacked)) {
+            Game old;
+            if(previous.TryGetValue(game.exe,out old) && old.kind==game.kind && old.UnityStamp==game.UnityStamp)
+                game.UnityCodec=old.UnityCodec;
+        }
         games.Clear(); games.AddRange(fresh); TrimArt(); DrawLibrary();
+        LoadUnityCodecs(fresh.Where(g=>g.UnityPacked && g.UnityCodec==null).ToArray());
+    }
+    static async Task<string[]> ReadUnityCodecs(string[] entries,System.Threading.CancellationToken token) {
+        string response=null;
+        await RunWorker("unity.py",new {action="unity-codecs",entries},line=>response=line,token);
+        return response==null?null:Json.Deserialize<string[]>(response);
+    }
+    // Batch new/changed archives in one background worker, outside paint and the scan timer.
+    async void LoadUnityCodecs(Game[] pending) {
+        if(pending.Length==0 || !File.Exists(Python))return;
+        var token=update.Token;
+        try {
+            var labels=await ReadUnityCodecs(pending.Select(g=>g.exe).ToArray(),token);
+            if(token.IsCancellationRequested || IsDisposed || !games.Contains(pending[0]))return;
+            if(labels==null || labels.Length!=pending.Length)return;
+            for(int i=0;i<labels.Length;i++)pending[i].UnityCodec=labels[i]??"";
+            if(search.TextLength>0)DrawLibrary();
+            else {list.Invalidate();Invalidate(new Rectangle(356,78,700,208));}
+        } catch(OperationCanceledException) {}
+        catch(Exception ex) {if(!IsDisposed)Append("读取 Unity 编码失败："+ex.Message);}
     }
     void DrawLibrary() {
-        var active = list.SelectedItem as Game;
+        var active = new HashSet<string>(SelectedGames().Select(x=>x.exe),Paths);
+        var top=list.TopIndex;
+        changingSelection=true;
         list.BeginUpdate();
         try {
             list.Items.Clear();
             foreach (var g in games.Where(MatchesSearch)) list.Items.Add(g);
             if (list.Items.Count > 0) {
-                var match = list.Items.Cast<Game>().FirstOrDefault(g => active != null && Paths.Equals(g.exe, active.exe));
-                list.SelectedItem = match ?? (Game)list.Items[0];
+                for(int i=0;i<list.Items.Count;i++)
+                    if(active.Contains(((Game)list.Items[i]).exe))list.SetSelected(i,true);
+                if(list.SelectedIndices.Count==0)list.SetSelected(0,true);
+                else if(top>=0)list.TopIndex=Math.Min(top,list.Items.Count-1);
             }
-        } finally { list.EndUpdate(); }
+        } finally { list.EndUpdate();changingSelection=false; }
         list.Invalidate(); ShowSelection();
     }
     void ShowSelection() {
-        var g = list.SelectedItem as Game; var job = jobs.SelectedItem as Game;
+        bool multi=list.SelectedIndices.Count>1;
+        var g = multi?null:list.SelectedItem as Game; var job = jobs.SelectedItem as Game;
+        selectAll.Visible=invertSelection.Visible=bulkExport.Visible=bulkDelete.Visible=multi;
+        bulkExport.Enabled=bulkDelete.Enabled=!busy && launching==0;
         list.Visible = list.Items.Count != 0;
         jobs.Visible = queue.Count != 0;
         progress.Visible=busy;
-        runAll.Enabled = !busy && queue.Any(item=>!item.ExperimentalDelta);
+        runAll.Enabled = !busy && queue.Any(CanProcess);
         restore.Visible = g != null && g.Shared && g.Has(".diffcut-nw.json");
         locations.Enabled = true;
         stop.Visible=running!=null;
@@ -305,24 +381,37 @@ public partial class Library : Form {
         renameGame.Visible=editArt.Visible=g!=null;
         translation.Visible=g!=null && (g.engine=="MV" || g.engine=="MZ") && g.kind!="RVF";
         export.Visible=shortcut.Visible=g!=null;
-        export.Enabled=shortcut.Enabled=translation.Enabled=restore.Enabled = !busy && launching == 0;
+        repack.Visible=g!=null && g.UnityPacked;
+        enableCompression.Visible=g!=null && CanEnableCompression(g);
+        releaseNtfs.Visible=g!=null && g.NtfsEnabled;
+        // Use the spare action slot when both an engine and NTFS are available.
+        bool dual=g!=null && g.NtfsEnabled && CanEnableCompression(g);
+        bool upper=dual && (g.engine=="MV" || g.engine=="MZ" || g.UnityPacked);
+        releaseNtfs.SetBounds(upper?756:dual?712:900,upper?103:218,dual&&!upper?88:104,upper?32:44);
+        releaseNtfs.Enabled=enableCompression.Enabled=repack.Enabled=export.Enabled=shortcut.Enabled=translation.Enabled=restore.Enabled = !busy && launching == 0;
         play.Enabled = !restoring && launching == 0 && g != null;
         folder.Enabled = g != null;
         play.Visible = folder.Visible = g != null;
-        welcome.Visible = g == null;
+        welcome.Visible = list.Items.Count==0;
         compress.Visible = copy.Visible = discard.Visible = runAll.Visible = queue.Count > 0;
         discard.Visible=queue.Count>0 && running==null;
         compress.Enabled = copy.Enabled = discard.Enabled = !busy && job != null;
-        if (job!=null && job.ExperimentalDelta) compress.Enabled=false;
-        bool canUnity=job!=null && job.engine=="Unity" && Supported(job);
-        codec.Visible=preview.Visible=canUnity;
-        rpg.Visible=share.Visible=job!=null && job.engine!="Unity" && !job.IsRgss && Supported(job);
-        share.Enabled=rpg.Enabled=codec.Enabled=preview.Enabled=!busy;
+        if (job!=null && !CanProcess(job)) compress.Enabled=false;
+        bool canUnity=job!=null && job.engine=="Unity" && PlanFor(job).Engine;
+        unityDiff.Visible=job!=null && job.engine=="Unity" && (job.kind=="原版" || job.kind=="UnityFS");
+        codec.Visible=canUnity;preview.Visible=canUnity && !unityDiff.Checked;
+        rpg.Visible=share.Visible=job!=null && job.engine!="Unity" && !job.IsRgss && PlanFor(job).Engine;
+        share.Enabled=rpg.Enabled=codec.Enabled=preview.Enabled=unityDiff.Enabled=!busy;
+        ShowGameSize(g);
         Invalidate();
     }
     void PickFolder() {
+        string path=PickGameSource();
+        if(path!=null)EnqueuePaths(new[] {path});
+    }
+    string PickGameSource() {
         using (var picker = new FolderBrowserDialog { Description = "选择游戏根目录", ShowNewFolderButton = false })
-            if (picker.ShowDialog() == DialogResult.OK) EnqueuePaths(new[] { picker.SelectedPath });
+            return picker.ShowDialog(this)==DialogResult.OK?picker.SelectedPath:null;
     }
     async void EnqueuePaths(IEnumerable<string> paths) {
         if(paths==null)return;
@@ -356,15 +445,17 @@ public partial class Library : Form {
             AddEntry(entry,name);
         }
     }
-    void AddEntry(string exe,string name) {
+    Game AddEntry(string exe,string name) {
         if (!exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(exe) || Linked(exe))
             throw new IOException("找不到游戏主程序：" + exe + "。可以拖入游戏的 EXE 指定入口。");
         var game = Game.Read(exe, name);
         for(var parent=new DirectoryInfo(game.Root);parent!=null;parent=parent.Parent)
             if(Linked(parent.FullName) || parent.Name.StartsWith(".dt-",StringComparison.OrdinalIgnoreCase))throw new IOException("请拖入实际游戏目录，不能使用链接或临时目录。");
-        if (ContainsPath(GameFolder, game.Root) && !Supported(game)) { RefreshLibrary(); return; }
-        if (queue.Any(g => Paths.Equals(g.exe, game.exe))) return;
+        if (ContainsPath(GameFolder, game.Root) && !PlanFor(game).Engine && game.kind!="UnityFS") { RefreshLibrary(); return null; }
+        var known=queue.FirstOrDefault(g=>Paths.Equals(g.exe,game.exe));
+        if(known!=null)return known;
         queue.Add(game); jobs.Items.Add(game); jobs.SelectedItem = game; ShowSelection();
+        return game;
     }
     void Discard() {
         var job = jobs.SelectedItem as Game;
@@ -386,13 +477,16 @@ public partial class Library : Form {
                 return;
             }
             storage = dialog.Result;
+            SyncAgent();
         }
         if (before.level!=storage.level) rpg.SelectedIndex=Array.IndexOf(Presets.Levels,storage.level);
         if (before.unity!=storage.unity) codec.SelectedIndex=storage.unity;
-        if (before.withBundles!=storage.withBundles) { jobs.Invalidate(); ShowSelection(); }
+        if (before.unityDiff!=storage.unityDiff) unityDiff.Checked=storage.unityDiff;
+        codec.SetLosslessOnly(unityDiff.Checked);
+        if (before.unityDiff!=storage.unityDiff || before.withBundles!=storage.withBundles || before.ntfs!=storage.ntfs) { jobs.Invalidate(); ShowSelection(); }
         if (before.share!=storage.share) share.Checked=storage.share;
         ApplyTheme(true);
-        if (!Paths.Equals(before.Games,GameFolder)) {
+        if (!Paths.Equals(before.Games,GameFolder) || !Paths.Equals(before.Runtimes,RuntimeFolder)) {
             search.Clear(); games.Clear(); TrimArt(); DrawLibrary(); RefreshLibrary(); LogStorage();
         }
         Append(running!=null ? "设置已保存，本批参数不变，下批生效。" : "设置已保存。");
@@ -487,19 +581,13 @@ public partial class Library : Form {
                     else if (p.MainWindowHandle != IntPtr.Zero) Append("已检测到游戏窗口：" + p.MainWindowTitle);
                     else Append("进程仍在运行，暂未检测到游戏窗口。" );
                 }
-                if (g.kind == "RVF") {
+                if (g.kind == "RVF" || g.kind=="Unity Delta") {
                     await Task.Run(() => p.WaitForExit());
-                    if (!IsDisposed && p.ExitCode != 0) Append("RVF 启动器异常退出。");
+                    if (!IsDisposed && p.ExitCode != 0) Append(g.kind=="RVF"?"RVF 启动器异常退出。":"Unity 差分运行失败，请检查 WinFsp x64 和资源目录。");
                 }
             }
         } catch (Exception ex) { if (!IsDisposed) Error(ex.Message); }
         finally { launching--; if (!IsDisposed) ShowSelection(); }
-    }
-    static bool Supported(Game g) { return Supported(g,storage.withBundles,storage.rgssDelta); }
-    static bool Supported(Game g,bool bundles,bool rgssDelta) {
-        if (g.ExperimentalDelta) return false;
-        if (g.engine=="Unity") return g.kind=="原版" || (bundles && g.kind=="UnityFS");
-        return g.kind=="原版" && (g.IsRgss || g.engine=="MV" || g.engine=="MZ");
     }
     static string FreeDestination(string name) {
         var path = Path.Combine(GameFolder, name);
@@ -532,10 +620,13 @@ public partial class Library : Form {
         var token=batch.Token;
         int option=batch.Codec;
         bool unity = g.engine == "Unity";
+        bool diff = unity && batch.UnityDiff && !raw;
         string originalName = Path.GetFileName(g.Root);
         long before = !raw && !dry ? await Task.Run(()=>CompressionRatio.TryMeasure(g.Root,token),token) : 0;
         if (originalName.StartsWith(".dt-", StringComparison.OrdinalIgnoreCase)) throw new IOException("目录名使用了工具保留前缀 .dt-。");
-        string suffix = raw ? "" : unity ? "-UnityFS" : g.IsRgss ? "-RGSS" : "-Delta";
+        string suffix = raw ? "" : unity ? "-"+batch.UnityLabel : g.IsRgss ? "-RGSS" : "-Delta";
+        if(!raw && unity && g.UnityPacked)
+            originalName=Game.WithoutPackSuffix(originalName);
         var output = Path.Combine(stage,"out");
         {
             token.ThrowIfCancellationRequested();
@@ -545,7 +636,7 @@ public partial class Library : Form {
                     await RunPython("rpg/delta.py",new { action="import-delta", root=output, engine=g.engine, entry=Path.GetFileName(g.exe) },token,stage);
             }
             else {
-                object input = unity ? (object)new { root=g.Root, exe=Path.GetFileName(g.exe), dest=output, lzma=option%2==1, crunch=option>1 && g.kind=="原版", with_bundles=batch.WithBundles, preview=dry, quality=batch.Quality, threads=batch.Threads }
+                object input = unity ? (object)new { action=batch.Repack?"unity-repack":diff?"unity-diff":null, library_layout=batch.Repack?g.kind=="Unity Delta":diff, unity_diff=diff, root=g.Root, exe=Path.GetFileName(g.exe), dest=output, lzma=option%2==1, crunch=!diff && option>1 && (batch.Repack || g.kind=="原版"), with_bundles=batch.WithBundles, preview=dry, quality=batch.Quality, threads=batch.Threads }
                     : new { root=g.Root, engine=g.engine, dest=output, rgssDelta=batch.RgssDelta, shared=batch.Shared, exe=Path.GetFileName(g.exe), level=batch.Level, workers=batch.Workers,
                             webp=batch.WebP, webp_method=batch.WebPMethod, webp_quality=batch.WebPQuality, audio=batch.Audio };
                 await RunPython(unity ? "unity.py" : "rpg/delta.py", input,token,stage);
@@ -553,20 +644,53 @@ public partial class Library : Form {
             token.ThrowIfCancellationRequested();
             if (dry) return;
             var exe = Path.Combine(output, Path.GetFileName(g.exe));
+            if (unity && !raw && File.Exists(exe)) {
+                bool fallback=diff && Game.Read(exe).kind=="UnityFS";
+                if(fallback)diff=false;
+                // A preserved HIDC or smaller existing main archive can keep its original codec.
+                if(!diff && g.UnityPacked) {
+                    try {
+                        var labels=await ReadUnityCodecs(new[]{exe},token);
+                        if(labels!=null && labels.Length==1 && (labels[0]=="LZMA" || labels[0]=="LZ4HC" || labels[0]=="LZ4"))
+                            suffix="-"+labels[0];
+                    } catch(IOException ex) {Append("无法复核主容器编码："+ex.Message);}
+                }
+                if(fallback)Append("差分未缩小，保留普通 "+suffix.Substring(1)+" 包。");
+                if(diff)suffix+="-Delta";
+            }
             var marker = Path.Combine(output, Game.Marker);
             if ((raw ? ImportDelta(g) : !unity && batch.Shared) && File.Exists(marker)) {
                 if (!Paths.Equals(LibraryEntry(output), marker) || Game.Read(marker).engine != g.engine || File.Exists(exe))
                     throw new IOException("无法验证公共运行库入口。");
             } else {
-                if (!File.Exists(exe) || (!raw && (unity ? Game.Read(exe).kind!="UnityFS" : !Game.Read(exe).ProcessedRpg)))
+                if (!File.Exists(exe) || (!raw && (unity ? Game.Read(exe).kind!=(diff?"Unity Delta":"UnityFS") : !Game.Read(exe).ProcessedRpg)))
                     throw new IOException("无法验证成品启动程序。");
                 var manifest = Path.Combine(output, ".diffcut-entry");
                 if (!Paths.Equals(LibraryEntry(output), exe) || !Paths.Equals(EntryPoint(output), exe))
                     File.WriteAllText(manifest, Path.GetFileName(exe), Encoding.UTF8);
             }
-            if(before>0) {
-                long after=await Task.Run(()=>CompressionRatio.TryMeasure(output,token),token);
-                try { CompressionRatio.Save(output,before,after); }
+            long saved=0;
+            if(batch.PlanFor(g).Ntfs) {
+                Append("正在对新副本应用 NTFS 压缩…");
+                var result=await Task.Run(()=>NtfsCompression.Apply(output,token),token);
+                Append(result.Describe());
+                saved=result.Saved;
+            }
+            if(before>0 || saved>0) {
+                long logical=await Task.Run(()=>CompressionRatio.TryMeasure(output,token),token);
+                if(raw)before=logical;
+                long after=Math.Max(0,logical-saved);
+                if(after>0) Append("体积  "+CompressionRatio.Describe(before,after));
+                try {
+                    // Only replace a prior NTFS receipt on the new, private engine output.
+                    if(!raw && g.kind=="原版" && g.OriginalBytes>0) {
+                        long original,packed;
+                        CompressionRatio.Read(output,out original,out packed);
+                        if(original==g.OriginalBytes && packed==g.PackedBytes)
+                            File.Delete(Path.Combine(output,".diffcut-size.txt"));
+                    }
+                    CompressionRatio.Save(output,batch.Repack && g.OriginalBytes>0 ? g.OriginalBytes : before,after);
+                }
                 catch(IOException ex) { Append("未记录压缩率："+ex.Message); }
                 catch(UnauthorizedAccessException ex) { Append("未记录压缩率："+ex.Message); }
             }
@@ -583,6 +707,7 @@ public partial class Library : Form {
         var start=new ProcessStartInfo(Python, "-B -X utf8 -u " + script) { WorkingDirectory=Base, UseShellExecute=false, CreateNoWindow=true,
             RedirectStandardOutput=true, RedirectStandardError=true, RedirectStandardInput=true, StandardOutputEncoding=Encoding.UTF8, StandardErrorEncoding=Encoding.UTF8 };
         start.EnvironmentVariables.Remove("PYTHONHOME"); start.EnvironmentVariables.Remove("PYTHONPATH");
+        start.EnvironmentVariables["DIFFCUT_RUNTIME"]=RuntimeFolder;
         start.EnvironmentVariables.Remove("DIFFCUT_STAGE");
         if(stage!=null)start.EnvironmentVariables["DIFFCUT_STAGE"]=stage;
         token.ThrowIfCancellationRequested();
@@ -601,39 +726,53 @@ public partial class Library : Form {
         }
     }
     public async Task ProcessQueue(bool raw, bool all, bool dry = false) {
-        if (busy) return;
+        if (busy || (dry && unityDiff.Checked)) return;
         var chosen = jobs.SelectedItem as Game;
         var pending = all ? queue.ToArray() : chosen == null ? new Game[0] : new[] { chosen };
-        if (pending.Length == 0) return;
+        await ProcessPending(pending,raw,dry);
+    }
+    async Task ProcessPending(Game[] pending,bool raw,bool dry,Action<Game,string> report=null) {
+        if(busy || pending.Length==0)return;
         running=new System.Threading.CancellationTokenSource();
-        var batch=new Batch(this,running.Token);
-        busy = true; ShowSelection();
+        var batch=activeBatch=new Batch(this,running.Token,raw);
+        busy = true; jobs.Invalidate(); ShowSelection();
         try {
             foreach (var game in pending) {
                 if(batch.Token.IsCancellationRequested)break;
-                if (!raw && game.ExperimentalDelta) continue;
-                Append("开始  " + game.name);
+                if(report!=null)report(game,"running");
+                Append("开始  " + game.Title);
                 try {
                     if (Linked(GameFolder) || !File.Exists(game.exe) || Linked(game.exe) || Linked(game.Root)) throw new IOException("找不到可用的游戏目录或文件。");
                     if (ContainsPath(game.Root, GameFolder) || ContainsPath(game.Root, RuntimeFolder) || ContainsPath(RuntimeFolder, game.Root))
                         throw new IOException("输入游戏不能包含库目录，也不能位于运行库内。请检查存储位置。");
                     var now = Game.Read(game.exe);
-                    if (!raw && now.ExperimentalDelta) continue;
-                    var supported=Supported(now,batch.WithBundles,batch.RgssDelta);
-                    if (dry && !(supported && now.engine == "Unity")) continue;
-                    if (!raw && supported && now.kind=="UnityFS" && batch.Codec>1)
-                        Append("已有 UnityFS 主容器：保留原纹理编码，不再应用 Crunch。");
-                    if ((raw || !supported) && ContainsPath(GameFolder, now.Root)) { Append("游戏已在内部目录。"); }
-                    else await ProcessGame(now, raw || !supported, dry, batch);
-                    if (!dry) { queue.Remove(game); jobs.Items.Remove(game); RefreshLibrary(); }
+                    if (!raw && !CanProcess(now)) {if(report!=null)report(game,"unavailable");continue;}
+                    var supported=batch.PlanFor(now).Engine;
+                    if (dry && !(supported && now.engine == "Unity")) {if(report!=null)report(game,"unavailable");continue;}
+                    if (!raw && supported && now.engine=="Unity") {
+                        Append("Unity  "+batch.UnityLabel+(batch.UnityDiff?"  ·  图片差分  ·  线程 "+batch.Threads+"  ·  跳过 HIDC":
+                            dry?"  ·  预估体积":batch.Codec>1 && now.kind=="原版"?"  +  Crunch":"  ·  无损打包"));
+                        if(now.kind=="UnityFS" && batch.Codec>1)
+                            Append("已有主容器，保留原纹理编码，不再应用 Crunch。");
+                    }
+                    bool inLibrary=(raw || !supported) && ContainsPath(GameFolder,now.Root);
+                    if(inLibrary)Append("游戏已在内部目录。");
+                    else await ProcessGame(now,raw || !supported,dry,batch);
+                    if (!dry) {
+                        queue.Remove(game); jobs.Items.Remove(game);
+                        try {RefreshLibrary();}catch(Exception ex) {Append("刷新游戏库失败："+ex.Message);}
+                    }
+                    if(report!=null)report(game,inLibrary?"already_in_library":dry?"previewed":"completed");
                 } catch (Exception ex) {
-                    if(batch.Token.IsCancellationRequested)break;
+                    if(batch.Token.IsCancellationRequested) {if(report!=null)report(game,"interrupted");break;}
+                    if(report!=null)report(game,"failed");
                     Append(game.name + "：" + ex.Message);
                 }
             }
         } finally {
             if(batch.Token.IsCancellationRequested)Append("已中断。已完成的游戏保留，未完成任务仍在队列中。");
             running.Dispose();running=null;
+            activeBatch=null;jobs.Invalidate();
             busy = false;
             if (jobs.Items.Count > 0 && jobs.SelectedIndex < 0) jobs.SelectedIndex = 0;
             ShowSelection();
@@ -643,16 +782,20 @@ public partial class Library : Form {
     internal const string DistributionWarning="严禁将裁剪后的RPG Maker游戏直接分发，必须使用导出游戏。\r\n请勿将有损压缩后的游戏进行分发。";
     async void StartQueue(bool raw, bool all, bool dry) {
         var targets=all ? queue : new List<Game> { jobs.SelectedItem as Game };
-        if (!raw && !dry && codec.SelectedIndex > 1 && targets.Any(g=>g!=null && g.kind=="原版" && g.engine=="Unity")
+        if (!raw && !dry && !unityDiff.Checked && codec.SelectedIndex > 1 && targets.Any(g=>g!=null && g.kind=="原版" && g.engine=="Unity")
             && MessageBox.Show(this, "Crunch 会有损重编码 Unity 纹理。继续？", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return;
-        if (!raw && !dry && targets.Any(g=>g!=null && Supported(g) && !g.IsRgss && g.engine!="Unity")) {
-            var warning=(storage.webp==2 ? "图片：有损 WebP（质量 "+storage.webpQuality+"）。\r\n" : "")
-                +(storage.audioEnabled ? "音频：Vorbis Q"+storage.audioQuality+(storage.audioQuality<=3 ? "，将尝试重编码中等码率音乐，可能听出音质下降。\r\n" : "，按源码率筛选。\r\n") : "");
-            if(warning.Length>0)warning+="有损处理不可逆，完全还原也无法恢复原始画质或音质。\r\n";
+        if (!raw && !dry && targets.Any(g=>g!=null && PlanFor(g).Engine && !g.IsRgss && g.engine!="Unity")) {
+            var warning=RpgCompressionWarning();
             if (MessageBox.Show(this,DistributionWarning+"\r\n\r\n"+warning+"原游戏不变。继续处理？",
                 Text,MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK) return;
         }
         await ProcessQueue(raw, all, dry);
+    }
+    string RpgCompressionWarning() {
+        var warning=(storage.webp==2 ? "图片：有损 WebP（质量 "+storage.webpQuality+"）。\r\n" : "")
+            +(storage.audioEnabled ? "音频：Vorbis Q"+storage.audioQuality+(storage.audioQuality<=3 ? "，将尝试重编码中等码率音乐，可能听出音质下降。\r\n" : "，按源码率筛选。\r\n") : "");
+        if(warning.Length>0)warning+="有损处理不可逆，完全还原也无法恢复原始画质或音质。\r\n";
+        return warning;
     }
     [STAThread] static int Main(string[] args) {
         AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling",false);

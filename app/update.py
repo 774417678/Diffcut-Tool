@@ -15,7 +15,11 @@ import zipfile
 
 EXE = 'Diffcut Tool.exe'
 ALLOWED = {EXE, 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'unity.py', 'update.py',
-           'engine/unityfs-container-portable/pack.py'} | {
+           'engine/unityfs-container-portable/pack.py', 'engine/unityfs-container-portable/unity_diff.py',
+           'engine/unityfs-container-portable/unity_stream.py', 'engine/unityfs-container-portable/unity_mount.py',
+           'engine/unityfs-container-portable/UnityMount.cs'} | {
+    'engine/unityfs-container-portable/' + name for name in (
+        'UnityMount.exe', 'unity-reader.dll', 'liblz4.dll', 'liblzma.dll')} | {
     'rpg/' + name for name in ('delta.py', 'rgss.py', 'nw_runtime.py', 'codec.py', 'pixels.py', 'image_pipeline.py', 'diff-native.dll', 'deflate.dll', 'libdeflate-LICENSE.txt', 'nwjs.json',
                                'translation.py', 'translation-bridge.js', 'delta-bridge.js', 'cgt-png-native.node')}
 LIMIT = 32 * 1024 * 1024

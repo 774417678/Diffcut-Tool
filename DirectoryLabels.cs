@@ -97,6 +97,6 @@ internal static class DirectoryLabels {
     }
 }
 public partial class Library {
-    internal string SelectedGameFolder { get { var game=list.SelectedItem as Game;return game==null?null:game.Root; } }
+    internal string SelectedGameFolder { get { var game=list.SelectedItem as Game;return game==null || list.SelectedIndices.Count!=1?null:game.Root; } }
     internal bool ValidSelectedFolder(string path) {return Paths.Equals(path,SelectedGameFolder) && InsideLibrary(path);}
 }

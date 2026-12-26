@@ -31,6 +31,7 @@ public partial class Library {
         }
         string key=null;
         if(game.Shared) {
+            storage=StoragePaths.Load();
             key=game.RuntimeKey();
             RunWorker("rpg/nw_runtime.py",new { root=game.Root,key },null).GetAwaiter().GetResult();
         }
@@ -40,7 +41,7 @@ public partial class Library {
         }
         var settings=game.UsesDeltaLoader?StoragePaths.Load():new StoragePaths();
         using(var child=game.Launch(key,settings.deltaWorkers,settings.deltaDirect)) {
-            if(game.kind=="RVF") { child.WaitForExit(); return child.ExitCode; }
+            if(game.kind=="RVF" || game.kind=="Unity Delta") { child.WaitForExit(); return child.ExitCode; }
         }
         return 0;
     }

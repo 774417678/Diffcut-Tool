@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -10,23 +11,30 @@ internal sealed class ExportDialog : Form {
     readonly bool processed, rpg, rgss;
     internal string Mode { get { return rgss ? "full" : !processed ? "copy" : full.Checked ? "full" : migrate!=null && migrate.Checked ? "dctool" : "keep"; } }
     internal bool IncludeSaves { get { return !rpg || saves.Checked; } }
-    internal ExportDialog(Game game, Ink ink) {
-        Text="导出游戏"; Name="ExportDialog"; StartPosition=FormStartPosition.CenterParent;
+    internal static bool NeedsRestore(Game game) {return game.kind=="RGSS" || game.kind=="Unity Delta";}
+    internal static bool Rpg(Game game) {return (game.engine=="MV" || game.engine=="MZ") && game.kind!="RVF";}
+    internal static bool Processed(Game game) {return Rpg(game) && (game.Shared || game.ProcessedRpg || game.Has(".diffcut-nw.json"));}
+    internal ExportDialog(Game game,Ink ink):this(new[]{game},ink) {}
+    internal ExportDialog(Game[] selected, Ink ink) {
+        var game=selected[0];
+        bool batch=selected.Length>1;
+        Text=batch?"批量导出":"导出游戏"; Name="ExportDialog"; StartPosition=FormStartPosition.CenterParent;
         FormBorderStyle=FormBorderStyle.FixedDialog; MinimizeBox=MaximizeBox=false;
         AutoScaleMode=AutoScaleMode.None; Font=Ink.Type(14);
-        rgss=game.kind=="RGSS";
-        rpg=(game.engine=="MV" || game.engine=="MZ") && game.kind!="RVF";
-        processed=rpg && (game.Shared || game.ProcessedRpg || game.Has(".diffcut-nw.json"));
+        rgss=!batch && NeedsRestore(game);
+        rpg=selected.Any(Rpg);
+        processed=selected.Any(Processed);
+        bool canMigrate=processed && selected.Where(Processed).All(g=>g.HasDelta);
         int height=processed?478:rpg?258:218;
         ClientSize=new Size(590,height);
-        Note(game.engine+"   /   "+game.name,20,"accent");
+        Note(batch?"已选择 "+selected.Length+" 个游戏  ·  RGSS 和 Unity 差分自动还原，普通游戏直接复制":game.engine+"   /   "+game.name,20,"accent");
         if(rgss) {
-            Note("还原 RGSS 资源并导出独立运行版，包含本地存档。",60,"dim");
+            Note(game.kind=="Unity Delta"?"完整还原 Unity 资源并导出独立运行版。":"还原 RGSS 资源并导出独立运行版，包含本地存档。",60,"dim");
         } else if(processed) {
-            Note("以下方式均包含游戏运行库（NW.js），无需另外复制公共库。",50,"accent");
-            migrate=new RadioButton { Text="DCTool 版  ·  保留裁剪，不带差分加载组件",Name="DCTool",Enabled=game.HasDelta };
+            Note(batch?"以下选项仅作用于已处理的 MV/MZ 游戏，自动合并运行库。":"以下方式均包含游戏运行库（NW.js），无需另外复制公共库。",50,"accent");
+            migrate=new RadioButton { Text="DCTool 版  ·  保留裁剪，不带差分加载组件",Name="DCTool",Enabled=canMigrate };
             Add(migrate,26,86,530,28);
-            Note(game.HasDelta?"在另一台电脑上用 DCTool 2.4.1 或更新版启动，不直接运行游戏 EXE。":"本游戏没有图片差分，不需要额外的差分加载组件。",117,"dim");
+            Note(canMigrate?"在另一台电脑上用 DCTool 2.4.1 或更新版启动，不直接运行游戏 EXE。":"仅在所有已处理的 MV/MZ 游戏均有图片差分时可选。",117,"dim");
             var keep=new RadioButton { Text="独立运行版  ·  保留裁剪，自带所需加载组件",Name="Keep",Checked=true };
             Add(keep,26,152,530,28);
             Note("直接运行游戏 EXE，保留差分、WebP、音频和译表加载功能。",183,"dim");
@@ -36,11 +44,11 @@ internal sealed class ExportDialog : Form {
             Note("有损画质和音质无法恢复，参数记录随导出保留。",285,"accent");
             Note("请勿将有损压缩后的游戏进行分发。",310,"accent");
         } else {
-            Note("原样导出游戏文件，不进行压缩或格式转换。",60,"dim");
-            if(game.Has("有损压缩参数.json"))Note("请勿将有损压缩后的游戏进行分发。",87,"accent");
+            Note(batch?"每个游戏使用单独目录。请勿分发经过有损压缩的游戏。":"原样导出游戏文件，不进行压缩或格式转换。",60,"dim");
+            if(!batch && game.Has("有损压缩参数.json"))Note("请勿将有损压缩后的游戏进行分发。",87,"accent");
         }
         if(rpg) {
-            saves=new CheckBox { Text="包含本地 save 存档（个人自用时勾选）",Name="Saves" };
+            saves=new CheckBox { Text="包含 MV/MZ 本地 save 存档（个人自用时勾选）",Name="Saves" };
             Add(saves,26,height-129,536,26);
         }
         Note("请先关闭游戏。将在所选位置新建目录，不覆盖已有文件。",height-96,"dim");
@@ -56,6 +64,39 @@ internal sealed class ExportDialog : Form {
 }
 
 public partial class Library {
+    async void RepackGame() {
+        var game=list.SelectedItem as Game;
+        if(game==null || !game.UnityPacked || busy || launching!=0)return;
+        MessageBox.Show(this,"适用于打包后加载卡顿、原始游戏文件已缺失的情况。\r\n\r\n"
+            +"请先关闭游戏。接下来可选择重打包参数，新副本会另存到游戏库，当前游戏和存档会保留。",
+            "Unity 重打包",MessageBoxButtons.OK,MessageBoxIcon.Information);
+        try {
+            using(var dialog=new SettingsDialog(storage,repack:true)) {
+                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                await RepackUnity(game,dialog.Result);
+            }
+        }
+        catch(OperationCanceledException) { Append("已中断重打包，保留当前游戏。"); }
+        catch(Exception ex) { Error("重打包失败："+ex.Message); }
+    }
+    internal async Task RepackUnity(Game game,StoragePaths options) {
+        if(busy || launching!=0 || !game.UnityPacked || !InsideLibrary(game.Root) || Linked(game.exe)
+            || !File.Exists(game.exe) || Game.Read(game.exe).kind!=game.kind)
+            throw new IOException("请选择可用的库内 Unity 游戏。");
+        running=new System.Threading.CancellationTokenSource();
+        restoring=busy=true;
+        try {
+            ShowSelection();
+            var batch=new Batch(this,running.Token,false,options);
+            Append("开始重打包  "+game.Title+"  ·  "+Presets.Unity[batch.Codec]+
+                (batch.UnityDiff?"  ·  图片差分":"")+(batch.WithBundles?"  ·  包含 Bundle":"  ·  保留 Bundle")+"  ·  线程 "+batch.Threads);
+            await ProcessGame(game,false,false,batch);
+            RefreshLibrary();
+        } finally {
+            running.Dispose();running=null;
+            restoring=busy=false;ShowSelection();
+        }
+    }
     Button export;
     internal static string ExportDestination(string parent,Game game,string mode) {
         parent=Path.GetFullPath(parent);
@@ -67,27 +108,48 @@ public partial class Library {
         return path;
     }
     async void ExportGame() {
-        var game=list.SelectedItem as Game;
-        if(game==null || busy || launching!=0)return;
+        var selected=SelectedGames();
+        if(selected.Length==0 || busy || launching!=0)return;
         try {
-            using(var dialog=new ExportDialog(game,ink)) {
+            using(var dialog=new ExportDialog(selected,ink)) {
                 if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-                using(var picker=new FolderBrowserDialog {Description="选择导出位置（在此处新建游戏目录）",ShowNewFolderButton=true}) {
+                using(var picker=new FolderBrowserDialog {Description="选择导出位置（每个游戏新建一个目录）",ShowNewFolderButton=true}) {
                     if(picker.ShowDialog(this)!=DialogResult.OK)return;
-                    await ExportTo(game,picker.SelectedPath,dialog.Mode,dialog.IncludeSaves);
+                    if(selected.Length==1)await ExportTo(selected[0],picker.SelectedPath,dialog.Mode,dialog.IncludeSaves);
+                    else {
+                        int done=await ExportMany(selected,picker.SelectedPath,dialog.Mode,dialog.IncludeSaves);
+                        MessageBox.Show(this,"成功导出 "+done+" / "+selected.Length+" 个游戏。"+
+                            (done==selected.Length?"":"失败详情见运行日志。"),"批量导出",MessageBoxButtons.OK,
+                            done==selected.Length?MessageBoxIcon.Information:MessageBoxIcon.Warning);
+                    }
                 }
             }
         } catch(Exception ex) { Error("导出失败："+ex.Message); }
     }
+    internal async Task<int> ExportMany(Game[] selected,string parent,string mode,bool includeSaves) {
+        if(busy || launching!=0)throw new IOException("正在处理游戏，请稍后再试。");
+        int done=0;
+        foreach(var g in selected) {
+            try {
+                string format=ExportDialog.NeedsRestore(g)?"full":ExportDialog.Processed(g)?mode:"copy";
+                await ExportTo(g,parent,format,!ExportDialog.Rpg(g) || includeSaves);
+                done++;
+            } catch(Exception ex) {Append("导出失败  "+g.Title+"  "+ex.Message);}
+        }
+        Append("批量导出完成  "+done+" / "+selected.Length);
+        return done;
+    }
     internal async Task<string> ExportTo(Game game,string parent,string mode,bool includeSaves) {
-        if(busy || launching!=0 || !InsideLibrary(game.Root) || Linked(game.exe))throw new IOException("请选择可用的库内游戏。");
+        if(busy || launching!=0 || !InsideLibrary(game.Root) || Linked(game.exe) || !Paths.Equals(LibraryEntry(game.Root),game.exe))throw new IOException("请选择可用的库内游戏。");
         var now=Game.Read(game.exe);
         if(now.engine!=game.engine || now.kind!=game.kind)throw new IOException("游戏文件发生变化，请刷新后重试。");
         var dest=ExportDestination(parent,game,mode);
         restoring=busy=true;ShowSelection();
         try {
             Append("开始导出  "+game.name);
-            await RunPython("rpg/delta.py",new {action="export",root=game.Root,engine=game.engine,dest,mode,
+            if(game.kind=="Unity Delta")
+                await RunPython("unity.py",new {action="unity-restore",root=game.Root,exe=Path.GetFileName(game.exe),dest,library_layout=true,threads=storage.threads});
+            else await RunPython("rpg/delta.py",new {action="export",root=game.Root,engine=game.engine,dest,mode,
                 entry=Path.GetFileName(game.exe),include_saves=includeSaves,library=GameFolder});
             if(!Directory.Exists(dest))throw new IOException("未找到导出的目录。");
             return dest;

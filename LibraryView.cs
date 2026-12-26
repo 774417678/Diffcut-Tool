@@ -11,6 +11,11 @@ using System.Windows.Forms;
 public partial class Library {
     Ink ink;
     Button welcome;
+    TileButton themeButton;
+    readonly CheckBox unityDiff=new CheckBox {Name="UnityDiff",Text="图片差分",BackColor=Color.Transparent,Cursor=Cursors.Hand};
+    Game sizeGame;
+    string sizeLabel;
+    System.Threading.CancellationTokenSource measuring;
     readonly Font heading=Ink.Type(18,true), heroFont=Ink.Type(28,true), brand=Ink.Type(23,true), small=Ink.Type(13), nameFont=Ink.Type(15,true);
     readonly Image portrait=ReadPortrait();
     readonly Dictionary<string,Bitmap> avatars=new Dictionary<string,Bitmap>(Paths);
@@ -30,10 +35,30 @@ public partial class Library {
     void ApplyTheme(bool force) {
         bool night=Ink.Dark(storage.theme);
         if (!force && ink!=null && ink.Night==night)return;
-        ink=new Ink(night);ink.Apply(this);
+        ink=new Ink(night);
+        themeButton.Glyph=night?"moon":"sun";
+        themeButton.Text=storage.theme=="system"?"跟随系统":night?"黑夜":"白天";
+        themeButton.AccessibleName=night?"切换到白天":"切换到黑夜";
+        tip.SetToolTip(themeButton,themeButton.AccessibleName+"，可在设置中恢复跟随系统");
+        ink.Apply(this);
+        if(assistant!=null)assistant.Theme(ink);
+    }
+    void ToggleTheme() {
+        string previous=storage.theme;
+        storage.theme=ink.Night?"light":"dark";
+        try {storage.Save();}
+        catch {storage.theme=previous;throw;}
+        ApplyTheme(true);
     }
     void BuildSurface() {
         ink=new Ink(Ink.Dark(storage.theme));
+        announcements=ButtonAt("公告",440,19,88,OpenAnnouncements,"quiet","bell");
+        announcements.Name="Announcements";
+        feed=AnnouncementFeed.Cached(AnnouncementPath);
+        newsState=feed==null?"尚未刷新":"本地缓存";
+        DisplayNews();
+        themeButton=ButtonAt("",532,19,110,ToggleTheme,"quiet");
+        themeButton.Name="ToggleTheme";
         locations=ButtonAt("设置",646,19,92,ChooseSettings,"quiet","settings");
         ButtonAt("打开游戏库",750,19,135,OpenLibrary,"normal","folder");
         ButtonAt("添加游戏",896,19,161,PickFolder,"primary","plus");
@@ -44,34 +69,34 @@ public partial class Library {
             box.IntegralHeight=false;box.BorderStyle=BorderStyle.None;
             box.DrawMode=DrawMode.OwnerDrawFixed; box.Cursor=Cursors.Hand;
         }
+        BuildLibraryActions();
         list.ItemHeight=68;list.DrawItem+=DrawGame;Put(list,37,181,288,476);
-        list.SelectedIndexChanged+=(s,e)=>{list.Invalidate();ShowSelection();};
+        list.SelectedIndexChanged+=(s,e)=>{if(!changingSelection){list.Invalidate();ShowSelection();}};
         list.MouseDoubleClick+=(s,e)=>{if(e.Button==MouseButtons.Left && list.IndexFromPoint(e.Location)>=0 && storage.doubleClick && play.Enabled)Play();};
-        renameGame=ButtonAt("修改名称",653,142,100,EditGameName,"active",null,32);
+        renameGame=ButtonAt("修改名称",653,142,94,EditGameName,"active",null,32);
         renameGame.OnBanner=true;
         tip.SetToolTip(renameGame,"F2 · 只修改显示名，不更改游戏目录");
         list.KeyDown+=(s,e)=>{
             if(e.KeyCode==Keys.Enter && play.Enabled){e.Handled=true;Play();}
-            if(e.KeyCode==Keys.F2 && list.SelectedItem!=null){e.SuppressKeyPress=true;renameGame.PerformClick();}
+            if(e.KeyCode==Keys.F2 && list.SelectedIndices.Count==1){e.SuppressKeyPress=true;renameGame.PerformClick();}
         };
         welcome=ButtonAt("选择游戏文件夹",385,218,171,PickFolder,"primary","folder",44);
         play=ButtonAt("启动游戏",381,218,104,Play,"primary","play",44);
         shortcut=ButtonAt("生成快捷方式",491,218,113,CreateLaunchShortcut,"normal",null,44);
         shortcut.Name="QuickLaunchShortcut";
         folder=ButtonAt("游戏目录",610,218,96,()=>OpenFolder(((Game)list.SelectedItem).Root),"normal","folder",44);
+        repack=ButtonAt("重打包",712,218,88,RepackGame,"normal",null,44);
+        tip.SetToolTip(repack,"从库内 Unity 游戏生成加载更快的副本，无需原始目录");
         translation=ButtonAt("加载翻译",712,218,88,ManageTranslation,"normal",null,44);
         tip.SetToolTip(shortcut,"在游戏目录生成随目录移动的启动脚本；双击直接启动游戏");
-        editArt=ButtonAt("更换图标",653,103,94,EditIcon,"active",null,32);
+        editArt=ButtonAt("更换图标",renameGame.Left,103,renameGame.Width,EditIcon,"active",null,32);
         editArt.OnBanner=true;
         tip.SetToolTip(editArt,"选择本地图片，或恢复游戏原有图标");
-        gameMenu.Items.Add("修改名称",null,(s,e)=>renameGame.PerformClick());
-        gameMenu.Items.Add("更换图标",null,(s,e)=>editArt.PerformClick());
-        list.MouseUp+=(s,e)=>{
-            if(e.Button!=MouseButtons.Right)return;
-            int index=list.IndexFromPoint(e.Location);
-            if(index>=0){list.SelectedIndex=index;gameMenu.Show(list,e.Location);}
-        };
+        releaseNtfs=ButtonAt("解除 NTFS",900,218,104,ReleaseNtfs,"normal",null,44);
+        tip.SetToolTip(releaseNtfs,"解除库内游戏文件的 Windows 原生 NTFS 压缩");
         export=ButtonAt("导出游戏",806,218,88,ExportGame,"normal",null,44);
+        enableCompression=ButtonAt("启用压缩",900,218,104,EnableCompression,"normal",null,44);
+        tip.SetToolTip(enableCompression,"重新检测可用的压缩方案。没有匹配项时可使用 NTFS 压缩。");
         restore=ButtonAt("恢复运行库",789,103,102,RestoreRuntime,"active",null,32);
         ((TileButton)restore).OnBanner=true;
         tip.SetToolTip(export,"导出到新目录，合回运行库或完全还原游戏结构");
@@ -86,8 +111,16 @@ public partial class Library {
         stop=ButtonAt("中断处理",895,456,139,Interrupt,"active");
         tip.SetToolTip(stop,"停止当前任务及本批后续任务，保留已完成的副本");
         preview=ButtonAt("预估体积",928,314,108,()=>RunQueue(false,false,true));
-        Put(codec,683,315,235,37); Put(rpg,739,315,158,37);Put(share,913,317,123,34);
-        share.Checked=storage.share;codec.SelectedIndex=storage.unity;rpg.SelectedIndex=Array.IndexOf(Presets.Levels,storage.level);
+        Put(unityDiff,818,317,100,34);
+        Put(codec,568,315,235,37); Put(rpg,739,315,158,37);Put(share,913,317,123,34);
+        share.Checked=storage.share;codec.SelectedIndex=storage.unity;unityDiff.Checked=storage.unityDiff;codec.SetLosslessOnly(unityDiff.Checked);rpg.SelectedIndex=Array.IndexOf(Presets.Levels,storage.level);
+        Presets.UnityWarnings(this,codec,unityDiff);
+        codec.Changed=()=>jobs.Invalidate();
+        unityDiff.CheckedChanged+=(s,e)=>{
+            codec.SetLosslessOnly(unityDiff.Checked);
+            jobs.Invalidate();ShowSelection();
+        };
+        tip.SetToolTip(unityDiff,"本窗口的 Unity 任务共用。仅无损，自动包含 Bundle，差分运行需 WinFsp x64。默认值在设置中修改。");
         tip.SetToolTip(share,"仅从自己的 MV/MZ 游戏提取运行库（测试）");
         foreach(Control picker in new Control[]{rpg,codec})tip.SetToolTip(picker,"本次窗口内的同引擎任务共用，默认值请在设置中修改");
         progress.Style=ProgressBarStyle.Marquee;progress.Visible=false;Put(progress,534,557,394,5);
@@ -97,6 +130,7 @@ public partial class Library {
     }
     protected override void Dispose(bool disposing) {
         if (disposing) {
+            if(measuring!=null)measuring.Cancel();
             foreach(var i in avatars.Values)if(i!=null)i.Dispose();avatars.Clear();
             gameMenu.Dispose();portrait.Dispose();tip.Dispose();heading.Dispose();brand.Dispose();heroFont.Dispose();small.Dispose();nameFont.Dispose();
         }
@@ -141,12 +175,12 @@ public partial class Library {
     void DrawGame(object sender,DrawItemEventArgs e) {
         if(e.Index<0 || e.Index>=list.Items.Count)return;
         Game game=(Game)list.Items[e.Index];var g=e.Graphics;var r=e.Bounds;
-        bool active=e.Index==list.SelectedIndex;g.SmoothingMode=SmoothingMode.AntiAlias;
+        bool active=list.GetSelected(e.Index);g.SmoothingMode=SmoothingMode.AntiAlias;
         using(var b=new SolidBrush(ink.Paper))g.FillRectangle(b,r);
         if(active)Ink.Fill(g,ink.Tint,new Rectangle(0,r.Y+2,r.Width-2,64),12);
         Avatar(g,game,11,r.Y+12,44);
-        Ink.Write(g,game.name,nameFont,new Rectangle(68,r.Y+9,r.Width-83,25),ink.Text);
-        Ink.Write(g,game.engine+"   ·   "+game.kind,small,new Rectangle(68,r.Y+34,r.Width-83,23),active?ink.Violet:ink.Muted);
+        Ink.Write(g,game.DisplayName,nameFont,new Rectangle(68,r.Y+9,r.Width-83,25),ink.Text);
+        Ink.Write(g,game.engine+"   ·   "+game.DisplayKind,small,new Rectangle(68,r.Y+34,r.Width-83,23),active?ink.Violet:ink.Muted);
     }
     void DrawJob(object sender,DrawItemEventArgs e) {
         if(e.Index<0 || e.Index>=jobs.Items.Count)return;
@@ -154,8 +188,44 @@ public partial class Library {
         using(var b=new SolidBrush(ink.Paper))g.FillRectangle(b,r);
         if(e.Index==jobs.SelectedIndex)Ink.Fill(g,ink.Tint,new Rectangle(0,r.Y+1,r.Width-2,35),9);
         Ink.Write(g,(e.Index+1).ToString("00"),small,new Rectangle(13,r.Y,40,37),ink.Violet);
-        Ink.Write(g,game.name,Font,new Rectangle(54,r.Y,r.Width-203,37),ink.Text);
-        Ink.Write(g,game.engine+(!Supported(game)?" · 原样":game.engine=="Unity" && storage.withBundles?" + Bundle":""),small,new Rectangle(r.Width-134,r.Y,123,37),ink.Muted,true);
+        string label=JobLabel(game);
+        int width=Math.Max(123,TextRenderer.MeasureText(label,small).Width+12);
+        Ink.Write(g,game.Title,Font,new Rectangle(54,r.Y,r.Width-width-80,37),ink.Text);
+        Ink.Write(g,label,small,new Rectangle(r.Width-width-11,r.Y,width,37),ink.Muted,true);
+    }
+    internal string JobLabel(Game game) {
+        var plan=PlanFor(game);
+        bool ntfs=plan.Ntfs;
+        if(!plan.Engine)return game.engine+(ntfs?" · NTFS":" · 原样");
+        if(game.engine!="Unity")return game.engine+(ntfs?" + NTFS":"");
+        int option=activeBatch==null?codec.SelectedIndex:activeBatch.Codec;
+        bool delta=activeBatch==null?unityDiff.Checked:activeBatch.UnityDiff;
+        bool bundles=activeBatch==null?storage.withBundles:activeBatch.WithBundles;
+        return "Unity · "+UnityLabelFor(option)+(delta?" · 图片差分":
+            (option>1 && game.kind=="原版"?" + Crunch":"")+(bundles?" + Bundle":""))+(ntfs?" + NTFS":"");
+    }
+    // Never walk game folders inside the 900 ms library scan or a paint callback.
+    async void ShowGameSize(Game game) {
+        if(sizeGame==game || IsDisposed || Disposing)return;
+        if(measuring!=null)measuring.Cancel();
+        sizeGame=game;
+        if(game==null)return;
+        if(game.OriginalBytes>0) {
+            sizeLabel=CompressionRatio.Describe(game.OriginalBytes,game.PackedBytes);
+            return;
+        }
+        sizeLabel="正在计算…";
+        using(var request=new System.Threading.CancellationTokenSource()) {
+            measuring=request;
+            try {
+                await Task.Delay(150,request.Token);
+                long bytes=await Task.Run(()=>CompressionRatio.TryMeasure(game.Root,request.Token),request.Token);
+                if(request.IsCancellationRequested || IsDisposed)return;
+                sizeLabel=bytes>0?CompressionRatio.Format(bytes):"暂无数据";
+                Invalidate(new Rectangle(380,265,614,17));
+            } catch(OperationCanceledException) {}
+            finally {if(measuring==request)measuring=null;}
+        }
     }
     void Hero(Graphics g) {
         var rect=new Rectangle(356,78,700,208); var state=g.Save();
@@ -174,15 +244,21 @@ public partial class Library {
         }
         g.Restore(state);
         var game=list.SelectedItem as Game;
-        if(game==null) {
+        if(list.SelectedIndices.Count>1) {
+            Ink.Write(g,"已选择 "+list.SelectedIndices.Count+" 个游戏",heroFont,new Rectangle(384,112,380,45),ink.Text);
+            Ink.Write(g,"Ctrl 增减选择，Shift 选择连续范围",Font,new Rectangle(386,159,390,32),ink.Muted);
+        } else if(game==null && list.Items.Count>0) {
+            Ink.Write(g,"请选择游戏",heroFont,new Rectangle(384,112,380,45),ink.Text);
+            Ink.Write(g,"按 Ctrl+A 全选，或点击左侧游戏",Font,new Rectangle(386,159,390,32),ink.Muted);
+        } else if(game==null) {
             Ink.Star(g,394,117,9,ink.Violet);
             Ink.Write(g,"D I F F C U T   /   L I B R A R Y",small,new Rectangle(413,104,320,26),ink.Violet);
             Ink.Write(g,games.Count==0?"欢迎来到游戏库":"没有匹配的游戏",heroFont,new Rectangle(384,134,390,43),ink.Text);
             Ink.Write(g,games.Count==0?"拖入游戏目录或 EXE，创建你的第一个副本。":"试试游戏名称、引擎或格式。",Font,new Rectangle(386,178,380,25),ink.Muted);
         } else {
             Avatar(g,game,385,110,62);
-            Ink.Write(g,game.engine+"   /   "+game.kind,small,new Rectangle(464,108,186,24),ink.Violet);
-            Ink.Write(g,game.name,heroFont,new Rectangle(462,133,185,42),ink.Text);
+            Ink.Write(g,game.engine+"   /   "+game.DisplayKind,small,new Rectangle(464,108,186,24),ink.Violet);
+            Ink.Write(g,game.Title,heroFont,new Rectangle(462,133,185,42),ink.Text);
             string route=game.Shared?"公共 NW.js":game.Route();
             Ink.Write(g,"启动入口    "+route,Font,new Rectangle(386,181,351,24),ink.Muted);
             DrawCompressionBar(g,game.Ratio);
@@ -191,8 +267,8 @@ public partial class Library {
     void DrawCompressionBar(Graphics g,double? ratio) {
         var row=new Rectangle(380,265,614,17);
         Ink.Fill(g,Color.FromArgb(205,ink.Night?Color.FromArgb(30,25,46):Color.FromArgb(249,245,255)),row,8);
-        Ink.Write(g,"体积",small,new Rectangle(388,265,54,17),ink.Text);
-        const int x=447, y=267, width=458, height=13, skew=4, cells=10;
+        Ink.Write(g,"体积   "+sizeLabel,small,new Rectangle(390,265,254,17),ink.Text);
+        const int x=648, y=267, width=257, height=13, skew=4, cells=10;
         var frame=new[]{new Point(x+skew,y),new Point(x+width,y),new Point(x+width-skew,y+height),new Point(x,y+height)};
         using(var recess=new SolidBrush(Color.FromArgb(38,30,52)))g.FillPolygon(recess,frame);
         using(var rim=new Pen(Color.FromArgb(224,186,113)))g.DrawPolygon(rim,frame);
@@ -225,12 +301,10 @@ public partial class Library {
         var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
         g.DrawIcon(Icon,new Rectangle(25,19,40,40));
         Ink.Write(g,"Diffcut Tool",brand,new Rectangle(76,17,146,42),ink.Text);
-        Ink.Write(g,"v"+UpdateCheck.Current,small,new Rectangle(226,21,72,37),ink.Muted);
-        Ink.Glyph(g,ink.Night?"moon":"sun",549,39,ink.Violet);
-        Ink.Write(g,storage.theme=="system"?"跟随系统":ink.Night?"黑夜":"白天",small,new Rectangle(567,23,75,32),ink.Muted);
+        Ink.Write(g,"v"+UpdateCheck.Current,small,new Rectangle(226,21,58,37),ink.Muted);
         foreach(var r in new[]{new Rectangle(24,78,314,592),new Rectangle(356,302,700,214),new Rectangle(356,532,700,138)})
             Ink.Fill(g,ink.Paper,r,18,ink.Line);
-        Section(g,"游戏库","book",46,92,search.TextLength==0?games.Count.ToString():list.Items.Count+" / "+games.Count);
+        Section(g,"游戏库","book",46,92,list.SelectedIndices.Count>1?null:search.TextLength==0?games.Count.ToString():list.Items.Count+" / "+games.Count);
         Ink.Fill(g,ink.Field,new Rectangle(42,134,278,37),10);Ink.Glyph(g,"search",60,153,ink.Muted);
         if(list.Items.Count==0) {
             using(var line=new Pen(ink.Violet,2.2f){LineJoin=LineJoin.Round,StartCap=LineCap.Round,EndCap=LineCap.Round}) {

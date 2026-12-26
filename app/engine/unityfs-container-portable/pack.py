@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -341,16 +342,19 @@ def player_revision(nodes, previous=None):
     if not revision:
         raise ValueError('无法读取 Unity 播放器版本，请检查 globalgamemanagers 和游戏资源。')
     fmt = bundle_format(revision)
-    hr('Unity %s → UnityFS v%d（%s）' % (revision, fmt, '紧接头部' if fmt == 6 else '头后 16 字节对齐'))
+    hr('Unity %s → 主容器 v%d（%s）' % (revision, fmt, '紧接头部' if fmt == 6 else '头后 16 字节对齐'))
     return revision
 
 
-def build_bundle(nodes, out_path, version, level=9, codec='lz4hc', progress=None):
+def build_bundle(nodes, out_path, version, level=9, codec='lz4hc', progress=None, *,
+                 delta_source=False, workers=8, store_raw=(), block_size=None):
     """nodes: [(name, Path, flag)] -> UnityFS v6/v7/v8。
     codec: 'lz4hc'（默认，128 KiB 块）或 'lzma'（4 MiB 块，更小但解码更慢）。
     """
     lz4 = _lz4()
-    block = BLOCK if codec == 'lz4hc' else 4 * 1024 * 1024
+    block = block_size or (BLOCK if codec == 'lz4hc' else 4 * 1024 * 1024)
+    if not 0 < block <= 4 * 1024 * 1024:
+        raise ValueError('UnityFS block size must be between 1 byte and 4 MiB')
 
     def pack(b):
         if codec == 'lzma':
@@ -365,21 +369,32 @@ def build_bundle(nodes, out_path, version, level=9, codec='lz4hc', progress=None
     table, entries = [], []
     raw_offset = 0
     bar = progress or Progress(sum(n[1].stat().st_size for n in nodes), '打包中')
-    with tempfile.TemporaryFile(dir=Path(out_path).parent) as data, ThreadPoolExecutor(max_workers=8) as pool:
+    with tempfile.TemporaryFile(dir=Path(out_path).parent) as data, ThreadPoolExecutor(max_workers=workers) as pool:
+        # Fill idle workers across node boundaries while preserving both the
+        # original block order and the per-node block cuts used by verify_bundle.
+        pending = deque()
+
+        def flush_one():
+            name, raw, job = pending.popleft()
+            packed, code = job.result() if job else (raw, 0)
+            if not delta_source and len(packed) >= len(raw):
+                packed, code = raw, 0
+            table.append((len(raw), len(packed), code))
+            data.write(packed)
+            bar.add(len(raw), name)
+
         for name, src, flag in nodes:
             size = src.stat().st_size
             entries.append((raw_offset, size, flag, name))
             raw_offset += size
             with src.open('rb') as f:
-                while True:
-                    batch = [b for _ in range(32) if (b := f.read(block))]
-                    if not batch:
-                        break
-                    for raw, (packed, code) in zip(batch, pool.map(pack, batch)):
-                        usable = code if len(packed) < len(raw) else 0
-                        table.append((len(raw), len(packed if usable else raw), usable))
-                        data.write(packed if usable else raw)
-                        bar.add(len(raw), name)
+                while raw := f.read(block):
+                    job = None if name in store_raw else pool.submit(pack, raw)
+                    pending.append((name, raw, job))
+                    if len(pending) >= 32:
+                        flush_one()
+        while pending:
+            flush_one()
         bar.finish()
         info = b'\0' * 16 + struct.pack('>I', len(table))
         info += b''.join(struct.pack('>IIH', *t) for t in table)
@@ -979,7 +994,7 @@ def decode_block(buf, size, mode):
     return raw
 
 
-def bundle_header(f):
+def bundle_header(f, *, archived_tail=None, parsed_nodes=None):
     def string(stream):
         raw = bytearray()
         for _ in range(4096):
@@ -1004,6 +1019,11 @@ def bundle_header(f):
     f.seek(0)
     prefix = f.read(pos)
     length, packed, size, flags = struct.unpack('>QIII', f.read(20))
+    # A DCU retains the original UnityFS header and optional trailing index.
+    # The caller checks every compressed length against the original block map.
+    if archived_tail is not None:
+        total = length
+        require(len(archived_tail) == (packed if flags & 0x80 else 0), '归档尾部异常')
     require(total == length and 0 < packed <= min(total, 64 << 20), '文件长度异常')
     require(flags & 0x40 and not flags & ~0x2ff, '不支持的布局或加密包')
     if flags & 0x200:
@@ -1013,8 +1033,12 @@ def bundle_header(f):
     if fmt >= 7 or (v[0] == 2019 and v >= (2019, 4, 15)):
         base = (base + 15) & ~15
     tail = bool(flags & 0x80)
-    f.seek(total-packed if tail else base)
-    info = io.BytesIO(decode_block(f.read(packed), size, flags & 63))
+    if tail and archived_tail is not None:
+        index = archived_tail
+    else:
+        f.seek(total-packed if tail else base)
+        index = f.read(packed)
+    info = io.BytesIO(decode_block(index, size, flags & 63))
     start = base if tail else base + packed
     if flags & 0x200:
         start = (start+15) & ~15
@@ -1037,16 +1061,59 @@ def bundle_header(f):
         end = offset + length
     require(not info.read(1) and end <= sum(u for u,_,_ in blocks), '目录越界')
     require(len({x[3] for x in nodes}) == n, '重复节点')
+    if parsed_nodes is not None:
+        parsed_nodes.extend(nodes)
     f.seek(start)
     return prefix, blocks, directory, flags & 0x200, base
 
 
-def scan_bundle(path, output=None, codec='lz4hc'):
+class PreserveHIDC(ValueError):
+    """A native delta stream must stay in its original UnityFS container."""
+
+
+def check_hidc(raw, previous=b''):
+    # The 24-byte TextAsset header can straddle two consecutive UnityFS blocks.
+    boundary = previous + raw[:23]
+    for data in (boundary, raw):
+        pos = data.find(b'HIDC')
+        while 0 <= pos <= len(data) - 24:
+            version, width, height, first, count = struct.unpack_from('<5i', data, pos + 4)
+            if 0 < version <= 255 and 0 < width <= 65536 and 0 < height <= 65536 and first >= 0 and count > 0:
+                raise PreserveHIDC('检测到 HIDC 原生差分，整包保留')
+            pos = data.find(b'HIDC', pos + 1)
+    return raw[-23:] if len(raw) >= 23 else boundary[-23:]
+
+
+def encode_bundle_part(part, codec, flags):
+    if codec == 'lz4hc':
+        blob = _lz4().compress(part, mode='high_compression', compression=10, store_size=False)
+        mode = 3
+    elif codec == 'lzma':
+        # No match can reach beyond this independent UnityFS block.
+        filters = [dict(id=lzma.FILTER_LZMA1, preset=6, dict_size=BLOCK)]
+        alone = lzma.compress(part, format=lzma.FORMAT_ALONE, filters=filters)
+        blob, mode = alone[:5] + alone[13:], 1
+    else:
+        raise ValueError('未知压缩模式')
+    if len(blob) >= len(part):
+        blob, mode = part, 0
+    return struct.pack('>IIH', len(part), len(blob), mode | (flags & 64)), blob
+
+
+def scan_bundle(path, output=None, codec='lz4hc', *, block_pool=None):
     # CRC includes padding and all streams; verify both the content and node table.
     crc, digest, entries = 0, hashlib.sha256(), []
     lz4 = _lz4()
     with path.open('rb') as f, tempfile.SpooledTemporaryFile(max_size=8<<20, dir=output.parent if output else None) as tmp:
         prefix, blocks, directory, padding, base = bundle_header(f)
+        pending = deque()
+
+        def write_part(result):
+            entry, blob = result
+            entries.append(entry)
+            tmp.write(blob)
+
+        previous = b''
         for u,c,k in blocks:
             buf = f.read(c)
             require(len(buf)==c, '读取不完整')
@@ -1055,20 +1122,17 @@ def scan_bundle(path, output=None, codec='lz4hc'):
             digest.update(raw)
             if not output:
                 continue
-            for i in range(0, u, 131072):
-                part = raw[i:i+131072]
-                if codec == 'lz4hc':
-                    blob = lz4.compress(part, mode='high_compression', compression=10, store_size=False)
-                    mode = 3
-                elif codec == 'lzma':
-                    alone = lzma.compress(part, format=lzma.FORMAT_ALONE, preset=6)
-                    blob, mode = alone[:5] + alone[13:], 1
+            previous = check_hidc(raw, previous)
+            for i in range(0, u, BLOCK):
+                part = raw[i:i+BLOCK]
+                if block_pool is None:
+                    write_part(encode_bundle_part(part, codec, k))
                 else:
-                    raise ValueError('未知压缩模式')
-                if len(blob) >= len(part):
-                    blob, mode = part, 0
-                entries.append(struct.pack('>IIH', len(part), len(blob), mode | (k & 64)))
-                tmp.write(blob)
+                    pending.append(block_pool.submit(encode_bundle_part, part, codec, k))
+                    if len(pending) >= 32:
+                        write_part(pending.popleft().result())
+        while pending:
+            write_part(pending.popleft().result())
         if output:
             table = bytes(16)+struct.pack('>I',len(entries))+b''.join(entries)+directory
             packed = lz4.compress(table,store_size=False)
@@ -1105,9 +1169,16 @@ def report_bundles(data):
        (len(files), human(sum(p.stat().st_size for p in files))))
 
 
-def process_bundles(data, codec):
+def needs_fast_codec(path):
+    with path.open('rb') as stream:
+        return any((flags & 63) == 1 for _, _, flags in bundle_header(stream)[1])
+
+
+def process_bundles(data, codec, *, delta_sizes=None, block_pool=None, prefer_delta=None, fast_load=False):
     """Only called on a private staged copy. Never replace input paths."""
     catalogues, tasks, skipped = {}, [], {}
+    plain_sizes = {}
+    selected = 0
     prefix = '{UnityEngine.AddressableAssets.Addressables.RuntimePath}/'
     provider = 'UnityEngine.ResourceManagement.ResourceProviders.AssetBundleProvider'
     errors = (ValueError, struct.error, lzma.LZMAError, _lz4().LZ4BlockError)
@@ -1118,6 +1189,13 @@ def process_bundles(data, codec):
         hr('  保留原包 %s：%s' % (name, reason))
 
     for path in bundle_files(data):
+        if fast_load:
+            try:
+                if not needs_fast_codec(path):
+                    continue
+            except errors as exc:
+                skip(path, str(exc))
+                continue
         record = owner = None
         for folder in path.parents:
             cat = folder / 'catalog.bin'
@@ -1139,7 +1217,10 @@ def process_bundles(data, codec):
             key = prefix + path.relative_to(owner).as_posix()
             record = catalogues[owner][1].get(key)
             if not record or not record[1] or record[3] != provider or record[4]:
-                skip(path, '无可验证的本地 CRC 记录')
+                if prefer_delta and prefer_delta(path, False):
+                    selected += 1
+                else:
+                    skip(path, '无可验证的本地 CRC 记录')
                 continue
         tasks.append((path, owner, record))
 
@@ -1148,12 +1229,16 @@ def process_bundles(data, codec):
         with tempfile.TemporaryDirectory(dir=path.parent, prefix='.bundle-') as tmp:
             dest = Path(tmp) / 'new'
             try:
-                decoded = scan_bundle(path, dest, codec)
+                decoded = scan_bundle(path, dest, codec, block_pool=block_pool)
                 if record and decoded[0] != record[1]:
                     return '原包 CRC 与目录不符'
-                if dest.stat().st_size >= path.stat().st_size:
+                if not fast_load and dest.stat().st_size >= path.stat().st_size:
                     return '重压缩后未缩小'
                 require(scan_bundle(dest) == decoded, '回读数据不一致')
+                if delta_sizes and path in delta_sizes:
+                    plain_sizes[path] = dest.stat().st_size
+                    if delta_sizes[path] < plain_sizes[path]:
+                        return '差分成品更小'
             except errors as exc:
                 return str(exc) or '无法验证'
             dest.replace(path)
@@ -1163,6 +1248,11 @@ def process_bundles(data, codec):
     changed = set()
     with ThreadPoolExecutor(max_workers=3) as pool:
         for (path, owner, record), reason in zip(tasks, pool.map(build, tasks)):
+            # Delta restores the source byte for byte. Only a winning plain
+            # recompression should change the size in the Addressables catalog.
+            if prefer_delta and prefer_delta(path, reason is None):
+                selected += 1
+                continue
             if reason is not None:
                 skip(path, reason)
                 continue
@@ -1174,38 +1264,22 @@ def process_bundles(data, codec):
                 struct.pack_into('<I', raw, record[0], size)
                 records[key] = (*record[:2], size, *record[3:])
                 changed.add(owner)
-            hr('  Bundle 已压缩 %s：%s' % (codec, path.name))
+            hr('  Bundle 已压缩 %s：%s' % (codec.upper(), path.name))
     for owner in changed:
         raw, records = catalogues[owner]
         cat = owner / 'catalog.bin'
         cat.write_bytes(raw)
         require(catalog_index(cat.read_bytes()) == records, '目录回读失败：' + str(cat))
     hr('外部 Bundle 已压缩 %d 个，保留 %d 个。' % (processed, len(skipped)))
-    return dict(codec=codec, processed=processed, skipped=skipped)
+    stats = dict(codec=codec, processed=processed, skipped=skipped)
+    if prefer_delta:
+        hr('外部 Bundle 已选用差分 %d 个。' % selected)
+    if delta_sizes:
+        stats['plain_sizes'] = plain_sizes
+    return stats
 
 
-def repack_existing(root, data, args):
-    require(not args.crunch, '已有容器只支持无损重压缩，请取消 Crunch')
-    src = data / 'data.unity3d'
-    codec = 'lzma' if args.lzma else 'lz4hc'
-    dest = Path(args.dest).resolve() if args.dest else root.with_name(root.name + '-UnityFS')
-    require(root != dest and root not in dest.parents and not dest.exists(), '需要独立的新目录')
-    with src.open('rb') as f:
-        prefix, blocks, _, _, _ = bundle_header(f)
-        hr('已有 UnityFS v%d，%s · %d 块，原大小 %s → %s（保留纹理编码）' % (
-            struct.unpack_from('>I', prefix, 8)[0], prefix[12:].split(b'\0')[1].decode('ascii', 'replace'),
-            len(blocks), human(src.stat().st_size), codec))
-    if args.dry_run:
-        hr('已有容器不预判压缩收益，正式处理时逐块校验。')
-        return 0
-    require(args.yes, '请确认重新打包')
-    stage = make_stage(dest)
-    target = stage / src.relative_to(root)
-    shutil.copytree(root, stage, dirs_exist_ok=True,
-                    ignore=lambda folder, names: [src.name] if Path(folder) == data else [])
-    decoded = scan_bundle(src, target, codec)
-    require(scan_bundle(target) == decoded, '主容器回读失败')
-    stats = process_bundles(target.parent, codec)
+def update_pack_info(stage, root, dest, codec, stats, *, crunch=False):
     marker = stage / '_pack_info.json'
     if marker.is_file() and marker.stat().st_size <= 4 << 20:
         try:
@@ -1214,10 +1288,137 @@ def repack_existing(root, data, args):
             info = None
         if isinstance(info, dict) and info.get('format') == 'unityfs-container':
             info.update(container_codec=codec, bundles=stats, root=str(root), dest=str(dest))
+            if crunch:
+                info['crunch'] = True
             info.pop('seconds', None)
             info['source_bytes'] = sum(p.stat().st_size for p in root.rglob('*') if p.is_file())
             info['output_bytes'] = sum(p.stat().st_size for p in stage.rglob('*') if p.is_file() and p != marker)
             marker.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def apply_crunch(data, nodes, regions, unsafe, streams, scratch, exe, quality, threads, limit, stage):
+    chosen = crunch_encode(list(regions.values()), data, streams, scratch, exe,
+                           quality, threads, limit)
+    by_key = {(c['stream'], c['offset'], c['size']): c for c in chosen}
+    for t in regions.values():
+        c = by_key.get((t['stream'], t['offset'], t['size']))
+        if c:
+            t['crn'] = c['crn']
+            t['fmt_out'] = c['fmt_out']
+    hr('重排资源流…')
+    layout = rewrite_streams(data, regions, unsafe, stage)
+    hr('改写资产字段…')
+    n = patch_assets(data, [x for x in nodes if x[2] == 4], layout, stage)
+    hr('  更新纹理对象 %d 个' % n)
+    return [(name, stage/name if (stage/name).is_file() else path, flag) for name, path, flag in nodes]
+
+
+def crunch_player(nodes, folder, quality, workers):
+    exe = find_crunch(None)
+    require(exe is not None, '找不到 crunch_x64.exe')
+    work, output = folder/'crunch-work', folder/'crunch-nodes'
+    work.mkdir()
+    output.mkdir()
+    local = work/exe.name
+    shutil.copy2(exe, local)
+    streams = {name: path.stat().st_size for name, path, kind in nodes if kind == 0}
+    data = folder/'nodes'
+    regions, unsafe, bad = crunch_plan(data, nodes)
+    require(not bad, '存在无法解析的纹理引用，无法安全应用 Crunch')
+    return apply_crunch(data, nodes, regions, unsafe, streams, work, local,
+                        quality, workers, None, output)
+
+
+def extract_player(main, folder):
+    """Unpack validated player nodes into an isolated scratch directory."""
+    entries, nodes = [], []
+    folder.mkdir()
+    with main.open('rb') as stream:
+        _, blocks, _, _, _ = bundle_header(stream, parsed_nodes=entries)
+
+        def chunks():
+            previous = b''
+            for size, packed, flags in blocks:
+                block = decode_block(stream.read(packed), size, flags & 63)
+                previous = check_hidc(block, previous)
+                yield memoryview(block)
+
+        # Read across block boundaries without a second full-size scratch file.
+        source = chunks()
+        remaining = memoryview(b'')
+        def consume(count, dest=None):
+            nonlocal remaining
+            while count:
+                if not remaining:
+                    remaining = next(source, None)
+                    require(remaining is not None, '节点读取不完整')
+                take = min(count, len(remaining))
+                if dest is not None:
+                    dest.write(remaining[:take])
+                remaining = remaining[take:]
+                count -= take
+
+        position = 0
+        for offset, length, kind, encoded in sorted(entries):
+            name = encoded.decode('utf-8')
+            parts = name.split('/')
+            require(all(part and not part.endswith((' ', '.')) and
+                        not re.search(r'[\\:<>|?*"\x00-\x1f]', part) and
+                        not Path(part).is_reserved() for part in parts), '非法容器节点名称')
+            target = folder.joinpath(*parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            consume(offset-position)
+            with target.open('xb') as out:
+                consume(length, out)
+            position = offset + length
+            nodes.append((name, target, kind))
+        consume(sum(size for size, _, _ in blocks)-position)
+    require(any(name == 'globalgamemanagers' and flag == 4 for name, _, flag in nodes),
+            '无法确认 Unity 播放器主节点')
+    return nodes
+
+
+def convert_main(main, codec, pool):
+    if codec == 'lz4hc' and not needs_fast_codec(main):
+        return False
+    with tempfile.TemporaryDirectory(dir=main.parent) as folder:
+        candidate = Path(folder)/'new'
+        original = scan_bundle(main, candidate, codec, block_pool=pool)
+        require(scan_bundle(candidate) == original, '主容器回读失败')
+        candidate.replace(main)
+    hr('主容器已转为 ' + codec.upper())
+    return True
+
+
+def repack_existing(root, data, args):
+    require(not args.crunch, '已有容器只支持无损重压缩，请取消 Crunch')
+    src = data / 'data.unity3d'
+    codec = 'lzma' if args.lzma else 'lz4hc'
+    dest = Path(args.dest).resolve() if args.dest else root.with_name(root.name + '-' + codec.upper())
+    require(root != dest and root not in dest.parents and not dest.exists(), '需要独立的新目录')
+    with src.open('rb') as f:
+        prefix, blocks, _, _, _ = bundle_header(f)
+        hr('已有主容器 v%d，%s · %d 块，原大小 %s → %s（保留纹理编码）' % (
+            struct.unpack_from('>I', prefix, 8)[0], prefix[12:].split(b'\0')[1].decode('ascii', 'replace'),
+            len(blocks), human(src.stat().st_size), codec.upper()))
+    if args.dry_run:
+        hr('已有容器不预判压缩收益，正式处理时逐块校验。')
+        return 0
+    require(args.yes, '请确认重新打包')
+    stage = make_stage(dest)
+    target = stage / src.relative_to(root)
+    shutil.copytree(root, stage, dirs_exist_ok=True,
+                    ignore=lambda folder, names: [src.name] if Path(folder) == data else [])
+    try:
+        decoded = scan_bundle(src, target, codec)
+    except PreserveHIDC as exc:
+        hr(str(exc), src.name)
+        shutil.copy2(src, target)
+        require(digest_file(src) == digest_file(target), '主容器复制失败')
+    else:
+        require(scan_bundle(target) == decoded, '主容器回读失败')
+    stats = process_bundles(target.parent, codec)
+    update_pack_info(stage, root, dest, codec, stats)
     publish_stage(stage, dest)
     hr('主容器重新打包完成：%s → %s' % (human(src.stat().st_size), human((dest / src.relative_to(root)).stat().st_size)))
     return 0
@@ -1352,20 +1553,8 @@ def main():
             shutil.copy2(exe, local_exe)
             exe = local_exe
             hr('  编码器副本 : %s' % exe)
-            chosen = crunch_encode(list(regions.values()), data, streams, scratch, exe,
-                                   args.quality, max(1, args.threads), args.limit)
-            by_key = {(c['stream'], c['offset'], c['size']): c for c in chosen}
-            for t in regions.values():
-                c = by_key.get((t['stream'], t['offset'], t['size']))
-                if c:
-                    t['crn'] = c['crn']
-                    t['fmt_out'] = c['fmt_out']
-            hr('重排资源流…')
-            layout = rewrite_streams(data, regions, unsafe, stage)
-            hr('改写资产字段…')
-            n = patch_assets(data, [x for x in nodes if x[2] == 4], layout, stage)
-            hr('  更新纹理对象 %d 个' % n)
-            bundle_nodes = [(name, stage / name, flag) for name, path, flag in nodes]
+            bundle_nodes = apply_crunch(data, nodes, regions, unsafe, streams, scratch, exe,
+                                        args.quality, args.threads, args.limit, stage)
 
         for name, path, flag in nodes:
             target = stage / name
@@ -1400,7 +1589,7 @@ def main():
         hr('  已复制 %d 个文件' % copied)
 
         if not args.loose:
-            hr('生成 data.unity3d…')
+            hr('生成 %s 主容器 data.unity3d…' % ('LZMA' if args.lzma else 'LZ4HC'))
             build_bundle(bundle_nodes, stage / data.name / 'data.unity3d', version,
                          codec='lzma' if args.lzma else 'lz4hc')
             hr('校验归档…')

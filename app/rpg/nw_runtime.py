@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-CACHE = HERE.parent / 'runtime'
+CACHE = Path(os.environ.get('DIFFCUT_RUNTIME') or HERE.parent / 'runtime')
 MARKER = '.diffcut-nw'
 RECEIPT = '.diffcut-nw.json'
 CATALOG = json.loads((HERE / 'nwjs.json').read_text('ascii'))
@@ -241,7 +241,7 @@ def manage(root, key, rollback=False):
         raise ValueError('游戏运行库标识已改变')
     folder = locate(key)
     if not folder.exists():
-        raise ValueError('缺少本地公共库，请从备份恢复 runtime/' + key)
+        raise ValueError('缺少本地公共库，请检查运行库路径或从备份恢复：' + str(folder))
     hashes = verify(folder, key)
     if not os.path.lexists(root / RECEIPT) and key in CATALOG and not rollback:
         return  # Legacy official build, no original filename receipt.

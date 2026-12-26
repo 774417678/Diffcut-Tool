@@ -3,9 +3,13 @@
 /app/game/
 /app/runtime/
 /app/diffcut-paths.json
+/app/diffcut-announcements.json
 /Game.ico
 /*.zip.sha256
 /app/engine/unityfs-container-portable/python/
+/app/engine/unityfs-container-portable/unity-reader.dll
+/app/engine/unityfs-container-portable/liblz4.dll
+/app/engine/unityfs-container-portable/liblzma.dll
 /app/engine/unityfs-container-portable/crunch/*.exe
 *.exe
 *.zip
@@ -27,3 +31,7 @@ __pycache__/
 *.apk
 *.keystore
 *.jks
+
+/Diffcut.Agent.dll
+/Agent.sha256
+/AgentIcon.png

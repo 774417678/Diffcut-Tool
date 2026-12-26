@@ -14,6 +14,9 @@ for required in ('python/python.exe', 'crunch/crunch_x64.exe', 'pack.py'):
 version = re.search(r'AssemblyVersion\("(\d+\.\d+\.\d+)\.0"\)', (project / 'Program.cs').read_text('utf8'))[1]
 archive = project / f'Diffcut-Tool-v{version}-Windows-x64.zip'
 subprocess.run([sys.executable, project / 'build.py'], check=True)
+for required in ('UnityMount.exe', 'unity-reader.dll', 'liblz4.dll', 'liblzma.dll'):
+    if not (engine / required).is_file():
+        raise FileNotFoundError(engine / required)
 with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=5) as bundle:
     prefix = 'Diffcut Tool/'
     bundle.mkdir(prefix + 'game')

@@ -4,8 +4,6 @@ Diffcut Tool（DT）是一个 Windows 游戏库和独立副本生成工具。它
 
 ## 下载与使用
 
-Windows v2.7.3 · MV/MZ 裁剪采用统一的 RGBA 图像处理流程，使用 C++ 加速解码、特征提取和差分压缩。检测到 `js/plugins/PixiApngAndGif.js` 时，即使插件已停用，也会跳过该游戏的 WebP 转码并记录日志。
-
 在 GitHub **Releases** 下载 Windows x64 便携包，完整解压到可写目录，运行 `Diffcut Tool.exe`。Python 和图片处理依赖已随包提供（可选音频转码需另备 FFmpeg），无需另装 Python、Node.js 或 Unity 编辑器；Windows 需具备 .NET Framework 4.8。发行包不包含游戏、游戏引擎运行时或存档。
 
 - 拖入游戏文件夹或游戏主程序 EXE 即可加入处理队列，点击「处理选中」或「处理全部」生成副本。只想完整复制时选「原样加入」。
@@ -13,7 +11,7 @@ Windows v2.7.3 · MV/MZ 裁剪采用统一的 RGBA 图像处理流程，使用 C
 - 选中游戏后点「生成快捷方式」，在游戏目录生成 `游戏库显示名快捷启动.cmd`，可以单独移动脚本，也可以和游戏目录一起移动；双击时不打开游戏库。也支持 `Diffcut Tool.exe --launch [游戏目录] [--translation 译表.json]`，省略目录使用当前工作目录。详情见[便携包使用说明](app/README.md#快捷启动)。
 - MV/MZ 差分副本保留本地 `save` 的原相对路径、文件字节和空目录；不会迁移 AppData 等系统用户目录中的存档。建议先验证副本的启动、读档和常用场景，再考虑清理原版。
 - 主窗口启动后可后台检查 [GitHub Releases](https://github.com/774417678/Diffcut-Tool/releases/latest)，不发送游戏信息。也可在「设置」手动检查。点击「发现新版」或「安装更新」，优先下载匹配的增量包；没有匹配包时可在软件内下载完整包并更新。校验后退出、替换程序文件并重启。详见 [更新与发布](docs/windows-update.md)。
-- [Android 0.4.6 测试版下载](https://github.com/774417678/Diffcut-Tool/releases/tag/android-v0.4.6) · [使用说明](android/README.md)：离线游戏库（可授权任意可写目录作为游戏库根目录），MV、MZ 放在同一层；支持标准游戏及兼容的 v2 差分和外挂译表。0.4.6 起本地裁剪已并入主应用。手机请用原版或「独立运行版」，不要选需要 Windows 启动器的「DCTool 版」。
+- [Android 0.3.1 测试版下载](https://github.com/774417678/Diffcut-Tool/releases/tag/android-v0.3.1) · [使用说明](android/README.md)：离线扫描内部存储 `DiffcutTool/game/`，MV、MZ 放在同一层；支持标准游戏及兼容的 v2 差分和外挂译表。手机请用原版或「独立运行版」，不要选需要 Windows 启动器的「DCTool 版」。
 
 ## 导出游戏（Windows v2.4.2）
 
@@ -34,6 +32,12 @@ Windows v2.7.3 · MV/MZ 裁剪采用统一的 RGBA 图像处理流程，使用 C
 ## 启动器与默认方案
 
 游戏库按需加载本地游戏头像。MV/MZ 优先读取游戏自带的窗口图标；其他游戏读取 EXE 图标，无法读取时显示名称首字。默认跟随 Windows 应用的浅色或深色模式，也可固定为白天或黑夜。右上角「设置」可切换游戏库、双击启动及启动时检测更新。
+
+按住 Ctrl 点击可增减选择，按住 Shift 点击可连续选择。多选时可在列表上方全选或反选，范围限于当前搜索结果。列表快捷键为 Ctrl+A 全选、Ctrl+I 反选、Delete 请求删除。
+
+右键单项可导出或删除。右键已选项保留整组选择，右键组外的游戏只操作该项。批量导出只需选择一次目标目录，普通游戏直接复制，RGSS 和 Unity 差分自动还原，已处理的 MV/MZ 可统一选择导出方式。删除前请仔细检查清单，整个游戏目录及其中的存档都会删除。优先使用 Windows 回收站，无法回收时请留意系统提示。
+
+库内原版游戏已使用 NTFS 压缩时，右侧可点「解除 NTFS」。请先关闭游戏并预留足够磁盘空间。若新版本匹配到专用压缩方案，可直接点「启用压缩」另存副本，保留当前游戏和存档。
 
 **自定义名称：** 选中游戏后点「修改名称」，或右键选择该项、在游戏列表按 F2。只修改库内显示名，不改游戏目录、启动路径、存档或导出文件夹名。遇到不支持中文路径的游戏，可先放在纯英文路径下，再设置中文显示名。搜索可用显示名或原文件夹名；清空后保存即可恢复默认。名称按库内相对目录保存在 `.dt-names/`，移动单个游戏后需重新设置。
 
@@ -67,7 +71,7 @@ Windows v2.7.3 · MV/MZ 裁剪采用统一的 RGBA 图像处理流程，使用 C
 「从游戏提取并共享 NW.js（测试）」默认开启，只作用于「处理选中 / 处理全部」，不改变「原样加入」、旧副本、Unity 或其他引擎。需要独立运行的副本请取消勾选。共享模式可与图片差分叠加；没有适合差分的图片时也可只共享运行库。
 
 - 按整套运行组件的相对路径和 SHA-256 比对本地库；已收录的官方构建保留可读标识，其他版本、定制程序也可按内容单独存放。仅抽取已识别的运行文件，额外插件、开发工具和游戏内容留在副本。缺少必需组件或非标准入口仍回退原模式。只处理可信游戏，哈希相同不代表来源可信。
-- 公共库固定为启动器旁的 `runtime/`，不在用户目录另建库。运行库管理全程离线；迁移时带上对应版本目录或先点「恢复本地运行库」。旧测试版的外部运行库需手动迁入。
+- 公共 NW.js 运行库默认为启动器旁的 `runtime/`。可在「设置 → 启动器」指定独立目录，不能与游戏库重叠。切换路径不会搬移文件。已有共享游戏需选择包含对应版本的目录，或先复制原运行库内容。运行库管理全程离线。
 - Windows 低完整性目录中的启动器或 NW.js 可能在沙箱初始化时退出（`0x80000003`，日志含 `SBOX_ALL_OK`）。将可信副本重新解压或复制到普通可写目录，不要只做同盘剪切，也无需关闭沙箱。
 - `.diffcut-nw` 指定当前构建，`.diffcut-nw.json` 记录原入口、文件路径、字节数、哈希与导入来源。恢复前请关游戏；恢复只还原运行文件，不撤销图片差分，不覆盖冲突文件，也不删除公共库。旧版没有清单的副本不提供原地恢复；已知官方构建可尝试「导出游戏」。按 `process.execPath` 定位资源的插件请单独验证。
 - 日志分别报告游戏目录缩小量与公共库新增量。首次引入一个构建时，单靠共享基本不节省总体空间，第二款复用才产生去重收益。请仅运行可信游戏。
@@ -107,7 +111,7 @@ Unity 路线独立于 RPG 差分，使用 [unityfs-container](https://github.com
 
 ## 从源代码构建
 
-仅源码构建需要 Windows、.NET Framework 4.8 自带的 C# 编译器、装有 Pillow 的 Python 3.12+、CMake 和 x64 MinGW-w64（gcc、g++、mingw32-make）。构建时获取并验证 libdeflate v1.22 源码，离线时可用 `DCTOOL_LIBDEFLATE_ARCHIVE` 指向对应 GitHub 标签的 tar.gz。发行包静态链接 libdeflate，校验调用 Windows CNG；无需另装这些构建工具。`python build.py` 编译 `app/Diffcut Tool.exe`。源码仓库不提交便携运行时二进制；如需运行自编译版，把本项目对应发行包中的 `engine/unityfs-container-portable/python/`（以及可选的 `crunch/`）放到 `app/engine/unityfs-container-portable/` 下。运行时仍使用本仓库的 `pack.py`。只运行成品时直接使用 Releases 的便携包。
+需要 Windows、.NET Framework 4.8 自带的 C# 编译器，以及装有 Pillow 的 Python。`python build.py` 编译 `app/Diffcut Tool.exe`。源码仓库不提交便携运行时二进制；如需运行自编译版，把本项目对应发行包中的 `engine/unityfs-container-portable/python/`（以及可选的 `crunch/`）放到 `app/engine/unityfs-container-portable/` 下。运行时仍使用本仓库的 `pack.py`。只运行成品时直接使用 Releases 的便携包。
 
 发布完整便携包前需备齐上述 Python 和 Crunch，运行 `python release.py` 重新编译，并按程序集版本生成 ZIP 和 SHA-256 校验文件。`python -m unittest discover -s tests` 运行回归测试（需安装项目依赖）。
 

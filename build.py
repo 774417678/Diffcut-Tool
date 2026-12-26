@@ -1,8 +1,8 @@
 import os
-import argparse
 import hashlib
 import tarfile
 import urllib.request
+import argparse
 import shutil
 import tempfile
 import subprocess
@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw
 root = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
 parser.add_argument('--diff-only', action='store_true')
+parser.add_argument('--unity-only', action='store_true')
 parser.add_argument('--png-addon-only', type=Path, metavar='OUTPUT', help='Build only the Windows x64 PNG addon')
 opts = parser.parse_args()
 
@@ -58,8 +59,35 @@ def build_png_addon(output):
     build_native(output, 'png-addon.cpp', ['-lbcrypt', '-lole32', '-lwindowscodecs', '-luuid'])
 
 
+def build_unity():
+    engine = root/'app/engine/unityfs-container-portable'
+    library = Path(os.environ.get('DCTOOL_UNITY_LIB', Path(sys.prefix)/'Library')).resolve()
+    fsp = Path(os.environ['ProgramFiles(x86)'])/'WinFsp/bin/winfsp-msil.dll'
+    names = ('liblz4.dll', 'liblzma.dll')
+    if not fsp.is_file() or not all((library/'bin'/name).is_file() for name in names):
+        if opts.unity_only:
+            raise SystemExit('Unity native build requires WinFsp and DCTOOL_UNITY_LIB with liblz4 and liblzma')
+        print('Skipping optional Unity native build')
+        return
+    with tempfile.TemporaryDirectory(prefix='dct-unity-build-') as tmp:
+        stage = Path(tmp)
+        build_native(stage/'unity-reader.dll', 'unity-reader.cpp', ['-I'+str(library/'include'),
+                     str(library/'lib/liblz4.lib'), str(library/'lib/lzma.lib')])
+        shutil.copyfile(engine/'UnityMount.cs', stage/'UnityMount.cs')
+        subprocess.run(['C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe', '/nologo',
+                        '/platform:x64', '/optimize+', '/reference:'+str(fsp), 'UnityMount.cs'], cwd=stage, check=True)
+        for name in names:
+            shutil.copyfile(library/'bin'/name, stage/name)
+        for name in (*names, 'unity-reader.dll', 'UnityMount.exe'):
+            shutil.copyfile(stage/name, engine/name)
+
+
 if opts.png_addon_only:
     build_png_addon(opts.png_addon_only)
+    raise SystemExit(0)
+if not opts.diff_only:
+    build_unity()
+if opts.unity_only:
     raise SystemExit(0)
 library = Path(os.environ.get('DCTOOL_LIBDEFLATE',Path(sys.prefix)/'Library')).resolve()
 runtime = library/'bin/deflate.dll'
@@ -86,7 +114,27 @@ for x in (83,173):
     d.rounded_rectangle((x-7,121,x+7,152),7,'#59406F')
 d.polygon([(128,135),(134,152),(151,158),(134,165),(128,182),(122,165),(105,158),(122,152)], '#D69A49')
 im.save('Game.ico', sizes=[(i,i) for i in (16,24,32,48,64,128,256)])
-sources = ['Program.cs','StoragePaths.cs','UpdateCheck.cs','Patch.cs','GameArt.cs','CustomIcon.cs','GameNames.cs','Appearance.cs','LibraryView.cs','SettingsDialog.cs','Folders.cs','DirectoryLabels.cs','QueueWorker.cs','ExportGame.cs','QuickLaunch.cs','DeltaLoaderMaintenance.cs','CompressionRatio.cs']
+# Keep the optional DLL outside the portable archive. Publish it alongside the matching Windows release.
+def build_agent():
+    with Image.open(root / "AgentPortrait.png") as portrait:
+        # Resize in premultiplied alpha, then suppress the faint Lanczos fringe.
+        portrait = portrait.convert("RGBA").convert("RGBa")
+        portrait.thumbnail((308, 168), Image.Resampling.LANCZOS)
+        portrait = portrait.convert("RGBA")
+        portrait.putalpha(portrait.getchannel("A").point(lambda a: max(0, round((a - 6) * 255 / 249))))
+        portrait.save(root / "AgentIcon.png", optimize=True)
+    output = root / "Diffcut.Agent.dll"
+    subprocess.run(["C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe",
+                    "/nologo", "/codepage:65001", "/target:library", "/optimize+", "/nowarn:0649",
+                    "/resource:AgentPrompt.txt,AgentPrompt.txt", "/r:System.Security.dll",
+                    "/r:System.Net.Http.dll", "/r:System.Web.Extensions.dll",
+                    r"/out:..\Diffcut.Agent.dll", r"..\Appearance.cs", "Agent.cs", "AgentTranscript.cs", "AgentService.cs"],
+                   cwd=root / "agent", check=True)
+    digest = hashlib.sha256(output.read_bytes()).hexdigest().upper()
+    (root / "Agent.sha256").write_text(digest, encoding="ascii")
+
+build_agent()
+sources = ['Program.cs','StoragePaths.cs','UpdateCheck.cs','Announcements.cs','Patch.cs','GameArt.cs','CustomIcon.cs','GameNames.cs','Appearance.cs','LibraryView.cs','SettingsDialog.cs','Folders.cs','DirectoryLabels.cs','QueueWorker.cs','ExportGame.cs','QuickLaunch.cs','DeltaLoaderMaintenance.cs','CompressionRatio.cs','NtfsCompression.cs','LibraryActions.cs','Agent.cs','AgentCli.cs']
 subprocess.run(['C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe','/nologo','/codepage:65001',
                 '/target:winexe','/win32manifest:Launcher.manifest','/win32icon:Game.ico','/optimize+','/resource:Mascot.png,Mascot.png',
-                '/r:System.Net.Http.dll','/r:System.Web.Extensions.dll',r'/out:app\Diffcut Tool.exe',*sources], check=True)
+                '/resource:Agent.sha256,Agent.sha256','/resource:AgentIcon.png,AgentPortrait.png','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll',r'/out:app\Diffcut Tool.exe',*sources], check=True)

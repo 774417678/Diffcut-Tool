@@ -54,11 +54,16 @@ class PickerTests {
     static Pick Current(Form f){return f.Controls.OfType<Pick>().Single(p=>p.Visible);}
     static async Task Run() {
         Check(!File.Exists(Path.Combine(Library.Base,"diffcut-paths.json")),"requires a clean test directory");
+        int slow=0,delta=0;
+        Presets.WarnUnity=(owner,text)=>{
+            if(text.Contains("LZMA"))slow++;
+            if(text.Contains("差分"))delta++;
+        };
         var defaults = new StoragePaths();
-        Check(defaults.level==9 && defaults.workers==10 && defaults.share && defaults.webp==1 && defaults.webpMethod==6 && defaults.webpQuality==92 && !defaults.audioEnabled && defaults.audioQuality==7 && defaults.unity==1 && defaults.withBundles && defaults.quality==255 && defaults.threads==6,"default compression profile");
+        Check(defaults.level==9 && defaults.workers==10 && defaults.share && defaults.webp==1 && defaults.webpMethod==6 && defaults.webpQuality==92 && !defaults.audioEnabled && defaults.audioQuality==7 && defaults.unity==0 && !defaults.unityDiff && defaults.withBundles && defaults.quality==255 && defaults.threads==6,"default compression profile");
         var settings=Path.Combine(Library.Base,"diffcut-paths.json");
         File.WriteAllText(settings,"{\"game\":\"game\"}");
-        Check(!StoragePaths.Load().rgssDelta && StoragePaths.Load().deltaWorkers==2 && !StoragePaths.Load().deltaDirect,"legacy performance settings default to two workers and no RGBA direct");
+        Check(StoragePaths.Load().runtime=="runtime" && StoragePaths.Load().ntfs=="auto" && !StoragePaths.Load().rgssDelta && StoragePaths.Load().deltaWorkers==2 && !StoragePaths.Load().deltaDirect,"legacy performance settings default to two workers and no RGBA direct");
         foreach(var count in new[]{-1,0,1,2,3,4,5}) {
             File.WriteAllText(settings,"{\"deltaWorkers\":"+count+"}");
             var current=StoragePaths.Load();
@@ -68,6 +73,22 @@ class PickerTests {
         }
         new StoragePaths {updates=false,withBundles=false}.Save();
         Check(!StoragePaths.Load().withBundles,"explicitly disabled Bundle remains disabled");
+        using(var dialog=new SettingsDialog(new StoragePaths {unity=1,unityDiff=true,threads=12},repack:true)) {
+            dialog.Show();await Task.Delay(80);
+            var codec=Current(dialog);
+            var diff=(CheckBox)dialog.Controls["UnityDiff"];
+            var bundles=(CheckBox)dialog.Controls["WithBundles"];
+            Check(!Button(dialog,"启动器").Visible && codec.SelectedIndex==1 && diff.Checked && !bundles.Enabled,"repack initial profile");
+            Button(dialog,"重置此页").PerformClick();
+            Check(codec.SelectedIndex==0 && !diff.Checked && bundles.Enabled,"repack reset");
+            codec.SelectedIndex=2;bundles.Checked=false;
+            foreach(var number in dialog.Controls.OfType<NumericUpDown>().Where(n=>n.Visible))
+                number.Value=number.Maximum==16?4:190;
+            Button(dialog,"开始重打包").PerformClick();
+            var result=dialog.Result;
+            Check(result.unity==2 && result.quality==190 && result.threads==4 && !result.withBundles && !result.unityDiff,"repack result");
+            Check(StoragePaths.Load().unity==0 && StoragePaths.Load().threads==6 && !StoragePaths.Load().withBundles,"repack leaves defaults intact");
+        }
         TestWorkerLaunchInfo();
         new StoragePaths {updates=false}.Save();
         using(var f=new Library()) {
@@ -80,7 +101,13 @@ class PickerTests {
                 } catch(Exception err){ check.SetException(err);d.Close(); }
             }));
             Button(f,"设置").PerformClick();await check.Task;
-            var saved=StoragePaths.Load();Check(!saved.rgssDelta && saved.withBundles && saved.unity==3 && saved.level==9 && saved.theme=="dark" && saved.webp==2 && saved.webpMethod==0 && saved.webpQuality==97 && !saved.audioEnabled && saved.audioQuality==2 && saved.deltaWorkers==0 && saved.deltaDirect,"saved values");
+            Check(slow==2 && delta==1,"settings warn only for user LZMA and delta transitions");
+            var saved=StoragePaths.Load();Check(saved.ntfs=="off" && !saved.rgssDelta && saved.withBundles && saved.unity==3 && saved.level==9 && saved.theme=="dark" && saved.webp==2 && saved.webpMethod==0 && saved.webpQuality==97 && !saved.audioEnabled && saved.audioQuality==2 && saved.deltaWorkers==0 && saved.deltaDirect,"saved values");
+            var toggle=(Button)f.Controls["ToggleTheme"];
+            toggle.PerformClick();
+            Check(StoragePaths.Load().theme=="light" && toggle.Text=="白天","one click switches to light");
+            toggle.PerformClick();
+            Check(StoragePaths.Load().theme=="dark" && toggle.Text=="黑夜","toggle back to dark");
             foreach(var name in new[]{"Unity","MV"}) {
                 Console.WriteLine("Queue: "+name);
                 var root=Path.Combine(Library.Base,"fixtures",name);
@@ -89,10 +116,31 @@ class PickerTests {
                 File.WriteAllText(Path.Combine(root,"Game.exe"),"");
                 f.Import(root);await Task.Delay(120);
                 var p=Current(f);Check(p.SelectedIndex==3,"initial queue value");
+                var diff=(CheckBox)f.Controls["UnityDiff"];
+                Check(diff.Visible==(name=="Unity"),"diff visibility");
+                if(diff.Visible) {
+                    var unityJob=Game.Read(Path.Combine(root,"Game.exe"));
+                    Check(f.JobLabel(unityJob)=="Unity · LZMA + Crunch + Bundle","queue shows LZMA and Crunch");
+                    var dry=Button(f,"预估体积");
+                    diff.AccessibilityObject.DoDefaultAction();
+                    Check(diff.Checked && delta==2 && slow==2,"one warning when enabling delta");
+                    Check(f.JobLabel(unityJob)=="Unity · LZMA · 图片差分","queue displays delta target");
+                    Check(p.SelectedIndex==1 && !dry.Visible,"diff selects lossless LZMA and hides preview");
+                    p.PerformClick();
+                    var popup=Popup();
+                    Check(popup!=null && !popup.Items[2].Enabled && !popup.Items[3].Enabled,"Crunch unavailable");
+                    popup.Close();
+                    toggle.PerformClick();
+                    Check(!StoragePaths.Load().unityDiff && StoragePaths.Load().unity==3,"theme save does not persist temporary options");
+                    diff.Checked=false;
+                    Check(dry.Visible,"preview restored");
+                }
                 for(int n=3;n>=0;n--)await Choose(p,n);
+                if(diff.Visible)Check(f.JobLabel(Game.Read(Path.Combine(root,"Game.exe")))=="Unity · LZ4HC + Bundle","codec change updates queue");
             }
             f.Close();
         }
+        Check(slow==3 && delta==2,"queue warnings only from user changes");
         var after=StoragePaths.Load();Check(after.withBundles && after.unity==3 && after.level==9,"queue must not change defaults");
         string newLibrary=Path.Combine(Library.Base,"fixtures","自定义库");
         Directory.CreateDirectory(Path.Combine(newLibrary,"Test Game"));
@@ -100,10 +148,11 @@ class PickerTests {
         using(var f=new Library()) {
             f.Show();await Task.Delay(160);
             await ChangeLibrary(f,newLibrary,false);
+            Check(StoragePaths.Load().runtime=="custom-runtime" && Library.RuntimeFolder==Path.Combine(Library.Base,"custom-runtime"),"runtime persisted");
             Check(StoragePaths.Load().Games==Path.GetFullPath(newLibrary) && Library.GameFolder==Path.GetFullPath(newLibrary),"custom library saved and activated");
             Check(f.Controls.OfType<ListBox>().Any(b=>b.Items.OfType<Game>().Any(g=>g.Root==Path.GetFullPath(Path.Combine(newLibrary,"Test Game")))),"custom library refreshed");
             await ChangeLibrary(f,newLibrary,true);
-            Check(StoragePaths.Load().game==StoragePaths.DefaultGame && Library.GameFolder==new StoragePaths().Games,"portable default restored");
+            Check(StoragePaths.Load().runtime=="runtime" && StoragePaths.Load().game==StoragePaths.DefaultGame && Library.GameFolder==new StoragePaths().Games,"portable default restored");
             Check(File.Exists(Path.Combine(newLibrary,"Test Game","Game.exe")),"switch must not move games");
             f.Close();
         }
@@ -153,6 +202,14 @@ class PickerTests {
                 var current=(TextBox)d.Controls["GameLibraryPath"];
                 Check(original.Visible && original.ReadOnly && original.Text==new StoragePaths().Games,"default path display");
                 Check(current.Visible && !current.ReadOnly && current.Text==Library.GameFolder,"active path display");
+                var cache=(TextBox)d.Controls["RuntimeLibraryPath"];
+                Check(cache.Visible && !cache.ReadOnly && cache.Text==Library.RuntimeFolder,"runtime display");
+                if(reset)Button(d,"恢复默认").PerformClick();
+                else cache.Text="custom-runtime";
+                using(var capture=new Bitmap(d.Width,d.Height)) {
+                    d.DrawToBitmap(capture,new Rectangle(Point.Empty,capture.Size));
+                    capture.Save("runtime-settings.png");
+                }
                 if(reset){Button(d,"恢复默认路径").PerformClick();Check(current.Text==original.Text,"path-only reset");}
                 else current.Text=custom;
                 Button(d,"保存设置").PerformClick();
@@ -164,12 +221,18 @@ class PickerTests {
     static async Task TestSettings(SettingsDialog d) {
             await Task.Delay(60);
             var group=Button(d,"压缩参数");var launch=Button(d,"启动器");var perf=Button(d,"性能");
-            var children=new[]{Button(d,"RPG Maker"),Button(d,"Unity"),Button(d,"RPG 音频")};
+            var children=new[]{Button(d,"RPG Maker"),Button(d,"Unity"),Button(d,"RPG 音频"),Button(d,"其他")};
             int compact=perf.Top;
             Check(children.All(b=>!b.Visible) && group.Font.Equals(launch.Font) && group.Font.Equals(perf.Font),"compression starts collapsed with top-level font");
             group.PerformClick();
             Check(children.All(b=>b.Visible && b.Top>=group.Bottom) && perf.Top>compact,"compression expands only on click");
-            children[1].PerformClick();group.PerformClick();
+            children[3].PerformClick();
+            var ntfs=Current(d);
+            Check(ntfs.Text=="auto" && ntfs.Name=="NtfsCompression","NTFS default");
+            await Choose(ntfs,0);Check(ntfs.Text=="开启","NTFS enabled");
+            Button(d,"重置此页").PerformClick();Check(ntfs.Text=="auto","NTFS reset");
+            await Choose(ntfs,2);Check(ntfs.Text=="关闭","NTFS disabled");
+            group.PerformClick();
             Check(children.All(b=>!b.Visible) && perf.Top==compact && Current(d)==d.Controls.OfType<Pick>().Single(x=>x.Visible),"compression collapses cleanly");
             group.PerformClick();
             foreach(var page in new[]{"RPG Maker","Unity","启动器"}) {
@@ -179,8 +242,9 @@ class PickerTests {
                 Check(bundles.Visible==(page=="Unity"),"Bundle checkbox page");
                 if(page=="Unity") {
                     Check(bundles.Checked,"Bundle enabled by default");
+                    ((CheckBox)d.Controls["UnityDiff"]).AccessibilityObject.DoDefaultAction();
                     bundles.Checked=false;Button(d,"重置此页").PerformClick();
-                    Check(bundles.Checked,"Bundle reset");bundles.Checked=true;
+                    Check(bundles.Checked && p.SelectedIndex==0 && !((CheckBox)d.Controls["UnityDiff"]).Checked,"Unity reset defaults");bundles.Checked=true;
                 }
                 if(page=="RPG Maker") {
                     var w=(Pick)d.Controls.Find("WebP",true).Single();
@@ -193,12 +257,12 @@ class PickerTests {
                 }
                 for(int n=0;n<(page=="启动器"?3:4);n++) {
                     await Choose(p,n);
-                    if(page=="Unity")Check(d.Controls.OfType<NumericUpDown>().Where(c=>c.Visible).All(c=>c.Enabled==(n>=2)),"Crunch controls");
+                    if(page=="Unity")Check(d.Controls.OfType<NumericUpDown>().Where(c=>c.Visible).All(c=>c.Enabled==(c.Maximum==16 || n>=2)),"Crunch controls");
                 }
                 await Choose(p,-1);
             }
             var launcher=Button(d,"启动器");var performance=Button(d,"性能");
-            var compression=new[]{Button(d,"RPG Maker"),Button(d,"Unity"),Button(d,"RPG 音频")};
+            var compression=new[]{Button(d,"RPG Maker"),Button(d,"Unity"),Button(d,"RPG 音频"),Button(d,"其他")};
             Check(compression.All(b=>b.Left>launcher.Left && b.Top>=launcher.Bottom && b.Bottom<=performance.Top),"compression tabs form an indented group");
             Check(compression.Zip(compression.Skip(1),(a,b)=>a.Bottom<=b.Top).All(x=>x),"compression tabs do not overlap");
             Button(d,"RPG 音频").PerformClick();

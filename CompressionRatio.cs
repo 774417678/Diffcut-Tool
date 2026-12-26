@@ -31,17 +31,26 @@ internal static class CompressionRatio {
         using(var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None))
         using(var writer=new StreamWriter(stream))writer.WriteLine(before.ToString(CultureInfo.InvariantCulture)+" "+after.ToString(CultureInfo.InvariantCulture));
     }
-    internal static double? Read(string root) {
+    internal static string Format(long bytes) {
+        const long mb=1024L*1024, gb=1024*mb;
+        if(bytes>0 && bytes<mb/100.0)return "<0.01 MB";
+        return (bytes/(double)(bytes<gb?mb:gb)).ToString("0.##",CultureInfo.InvariantCulture)+(bytes<gb?" MB":" GB");
+    }
+    internal static string Describe(long before,long after) {
+        return Format(before)+" → "+Format(after);
+    }
+    internal static void Read(string root,out long original,out long packed) {
+        original=packed=0;
         try {
             var path=Path.Combine(root,Record);
             var f=new FileInfo(path);
-            if(!f.Exists || f.Length>80 || (f.Attributes&FileAttributes.ReparsePoint)!=0)return null;
+            if(!f.Exists || f.Length>80 || (f.Attributes&FileAttributes.ReparsePoint)!=0)return;
             var fields=File.ReadAllText(path).Trim().Split(' ');
             long before,after;
             if(fields.Length!=2 || !long.TryParse(fields[0],NumberStyles.None,CultureInfo.InvariantCulture,out before)
-                || !long.TryParse(fields[1],NumberStyles.None,CultureInfo.InvariantCulture,out after) || before<=0 || after<=0)return null;
-            return (double)after/before*100;
-        } catch(IOException) {return null;} catch(UnauthorizedAccessException) {return null;}
+                || !long.TryParse(fields[1],NumberStyles.None,CultureInfo.InvariantCulture,out after) || before<=0 || after<=0)return;
+            original=before;packed=after;
+        } catch(IOException) {return;} catch(UnauthorizedAccessException) {return;}
     }
     internal static Color Tint(double percent) {
         var green=Color.FromArgb(69,212,142);var yellow=Color.FromArgb(253,208,85);var red=Color.FromArgb(250,92,109);

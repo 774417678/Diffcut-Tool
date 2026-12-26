@@ -53,7 +53,7 @@ public partial class Library {
     readonly ContextMenuStrip gameMenu=new ContextMenuStrip();
     TileButton renameGame;
     bool MatchesSearch(Game g) {
-        return (g.name+" "+g.engine+" "+g.kind).IndexOf(search.Text,StringComparison.OrdinalIgnoreCase)>=0 ||
+        return (g.DisplayName+" "+g.engine+" "+g.DisplayKind+" "+g.kind).IndexOf(search.Text,StringComparison.OrdinalIgnoreCase)>=0 ||
             Path.GetFileName(g.Root).IndexOf(search.Text,StringComparison.OrdinalIgnoreCase)>=0;
     }
     void EditGameName() {
