@@ -18,7 +18,7 @@ final class CutJob {
     private static final String DIR=Document.MIME_TYPE_DIR;
     private final ContentResolver cr;
     private final Uri tree;
-    private final String gameDir,source,output;
+    private final String gameDir,source,output,stageName;
     private String stage,web="";
     private byte[] key;
     private final int level,threads,limit=(int)Math.min(DeltaCodec.MAX,Runtime.getRuntime().maxMemory()/20);
@@ -45,13 +45,32 @@ final class CutJob {
     private final Map<String,Ref> anchors=new HashMap<>();
     private static final AtomicBoolean active=new AtomicBoolean();
     interface Progress { void show(String action,int n,int total); }
-    CutJob(ContentResolver cr,Uri tree,String gameDir,String name,int level,boolean webp,int threads,boolean alternate,Progress progress) throws IOException {
+    CutJob(ContentResolver cr,Uri tree,String gameDir,String name,int level,boolean webp,int threads,boolean alternate,String stageName,Progress progress) throws IOException {
         this.cr=cr;this.tree=tree;this.gameDir=gameDir;this.level=level;this.threads=threads;this.webp=webp;this.progress=progress;
         String root=DocumentsContract.getTreeDocumentId(tree);
         require("content".equals(tree.getScheme()) && root!=null && !root.isEmpty(),"请先授权游戏库目录");
         require(gameDir!=null && (gameDir.equals(root) || gameDir.startsWith(root+"/")),"游戏目录不在已授权范围内");
         valid(name);require(!name.startsWith("."),"请选择游戏库中的原版");
+        require(validStage(stageName),"临时目录名称无效");this.stageName=stageName;
         source=gameDir+"/"+name; output=source+(alternate?"-Delta-Android":"-Delta");
+    }
+    private static boolean validStage(String name) {
+        return name!=null && name.matches("\\.dc-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+    }
+    static void cleanAbandoned(ContentResolver cr,Uri tree,String dir,String stage) throws IOException {
+        String root=DocumentsContract.getTreeDocumentId(tree);
+        require(validStage(stage) && "content".equals(tree.getScheme())
+            && "com.android.externalstorage.documents".equals(tree.getAuthority()) && !root.isEmpty()
+            && dir.equals(root),"无法确认中断副本所在目录");
+        String id=dir+"/"+stage;
+        Uri list=DocumentsContract.buildChildDocumentsUriUsingTree(tree,dir);
+        try(Cursor c=cr.query(list,new String[]{Document.COLUMN_DOCUMENT_ID,Document.COLUMN_MIME_TYPE},null,null,null)) {
+            require(c!=null,"目录读取失败");
+            while(c.moveToNext()) if(id.equals(c.getString(0)) && DIR.equals(c.getString(1))) {
+                require(DocumentsContract.deleteDocument(cr,DocumentsContract.buildDocumentUriUsingTree(tree,id)),"无法清理临时目录");
+                return;
+            }
+        }
     }
     private static void require(boolean ok,String error) throws IOException { if(!ok)throw new IOException(error); }
     private static void valid(String s) throws IOException {
@@ -328,7 +347,7 @@ final class CutJob {
             if(path.startsWith(web+"img/") && !lower.contains("/save/") && size>620 && size<=limit+1310720 && (lower.endsWith(".png")||lower.endsWith(".rpgmvp")||lower.endsWith(".png_")))images.add(path);
         }
         require(!images.isEmpty(),"没有可裁剪的图片");
-        stage=create(gameDir,".dc-"+UUID.randomUUID(),true);
+        stage=create(gameDir,stageName,true);
         total=directories.size()+images.size()+files.size()+1;
         for(String p:directories) {
             create(stage+(p.contains("/")?"/"+p.substring(0,p.lastIndexOf('/')):""),leaf(p),true);

@@ -11,11 +11,16 @@ import java.util.*;
 
 /** Only resolves children returned by the user-selected DocumentsProvider. */
 final class GameTree {
+    private final Context context;
     private final ContentResolver resolver;
     private final Uri tree;
     private final Map<String,Map<String,Entry>> index = new HashMap<>();
     private String root;
     private final String folder;
+    private final String rootPrefix;
+    private EvbArchive archive;
+    private File overlayDir;
+    private final Object overlayLock=new Object();
     final boolean delta;
     final String title, engine;
 
@@ -31,6 +36,7 @@ final class GameTree {
     }
 
     GameTree(Context context, Uri uri) throws IOException {
+        this.context = context;
         resolver = context.getContentResolver();
         tree = uri;
         if (!"content".equals(tree.getScheme()) || !DocumentsContract.isTreeUri(tree))
@@ -50,6 +56,75 @@ final class GameTree {
         delta = exists("js/cgt-index.json");
         if (!delta && exists("js/cgt-delta.js")) throw new IOException("差分索引缺失");
         engine = type;
+        rootPrefix = root.equals(folder) ? "" : "www/";
+    }
+    /** Return a user-visible reason when the explicitly selected overlay cannot be applied. */
+    String mountExe(String name) {
+        if(name==null || name.isEmpty()) return null;
+        archive=null; overlayDir=null;
+        File temp=null;
+        try {
+            if(name.indexOf('/')>=0 || name.indexOf('\\')>=0 || !name.toLowerCase(Locale.ROOT).endsWith(".exe"))
+                return "启动 EXE 文件名无效。";
+            Entry exe=child(folder,name);
+            if(exe==null || exe.folder) return "找不到所选 EXE：「"+name+"」。";
+            File cache=new File(context.getCacheDir(),"evb-v2");
+            if(!cache.mkdirs() && !cache.isDirectory()) throw new IOException("无法创建缓存目录");
+            temp=File.createTempFile("source-",".tmp",cache);
+            String digest;
+            try(InputStream in=resolver.openInputStream(document(exe.id))) {
+                if(in==null) throw new IOException("无法打开 EXE");
+                digest=ExeCache.copyDigest(in,temp);
+            }
+            File dir=new File(cache,digest), cached=new File(dir,"archive.bin");
+            if(!cached.isFile() || cached.length()!=temp.length()) {
+                if(EvbArchive.open(temp)==null) return "所选 EXE 不含可用的 EnigmaVB 资源：「"+name+"」。";
+                if(!dir.mkdirs() && !dir.isDirectory()) throw new IOException("无法创建资源缓存目录");
+                if(!temp.renameTo(cached)) throw new IOException("无法缓存 EXE");
+            }
+            EvbArchive parsed=EvbArchive.open(cached);
+            if(parsed==null) throw new IOException("缓存中的 EnigmaVB 资源无效");
+            boolean relevant=false;
+            for(String path:parsed.files().keySet()) {
+                if(path.startsWith(rootPrefix) && path.length()>rootPrefix.length()
+                    && !path.startsWith(rootPrefix+"__diffcut/")) { relevant=true; break; }
+            }
+            if(!relevant) return "所选 EXE 没有可覆盖当前游戏目录的资源：「"+name+"」。";
+            archive=parsed; overlayDir=dir;
+            EvbArchive.Node entry=overlayNode("index.html");
+            if(entry!=null) overlayFile(entry);
+            return null;
+        } catch(Exception e) {
+            android.util.Log.w("Diffcut","EXE overlay unavailable",e);
+            archive=null; overlayDir=null;
+            return "无法挂载所选 EXE：「"+name+"」。请检查文件完整性和可用空间。";
+        } finally {
+            if(temp!=null) temp.delete();
+        }
+    }
+    private EvbArchive.Node overlayNode(String path) {
+        EvbArchive current=archive;
+        if(current==null || path==null || path.regionMatches(true,0,"__diffcut/",0,10)) return null;
+        return current.files().get((rootPrefix+path).toLowerCase(Locale.ROOT));
+    }
+    private File overlayFile(EvbArchive.Node node) throws IOException {
+        File dir=overlayDir;
+        if(dir==null) throw new IOException("EXE archive unavailable");
+        File target=new File(dir,ExeCache.resourceKey(node.path)+".bin");
+        if(target.isFile() && target.length()==node.originalSize) return target;
+        synchronized(overlayLock) {
+            if(target.isFile() && target.length()==node.originalSize) return target;
+            EvbArchive current=archive;
+            if(current==null) throw new IOException("EXE archive unavailable");
+            File temp=new File(dir,"extract-"+UUID.randomUUID()+".tmp");
+            try {
+                current.extract(node,temp);
+                if(!temp.renameTo(target)) throw new IOException("无法缓存 EXE 文件");
+            } finally {
+                if(temp.exists()) temp.delete();
+            }
+        }
+        return target;
     }
     boolean shared() throws IOException {
         return child(folder,".diffcut-nw")!=null || child(folder,".diffcut-nw.json")!=null || child(folder,".diffcut-loader")!=null;
@@ -69,6 +144,26 @@ final class GameTree {
         return null;
     }
     private Uri document(String id) { return DocumentsContract.buildDocumentUriUsingTree(tree,id); }
+    static List<String> findExeFiles(Context context,Uri folderUri) throws IOException {
+        ContentResolver resolver=context.getContentResolver();
+        String folder=DocumentsContract.isDocumentUri(context,folderUri)
+            ? DocumentsContract.getDocumentId(folderUri) : DocumentsContract.getTreeDocumentId(folderUri);
+        Uri list=DocumentsContract.buildChildDocumentsUriUsingTree(folderUri,folder);
+        List<String> result=new ArrayList<>();
+        String[] cols={Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE};
+        try(Cursor c=resolver.query(list,cols,null,null,null)) {
+            if(c==null) throw new IOException("目录读取失败");
+            while(c.moveToNext()) {
+                String name=c.getString(0), mime=c.getString(1);
+                if(name==null || name.startsWith(".") || Document.MIME_TYPE_DIR.equals(mime)) continue;
+                if(!name.toLowerCase(Locale.ROOT).endsWith(".exe")) continue;
+                if(name.equalsIgnoreCase("notification_helper.exe")) continue;
+                result.add(name);
+            }
+        }
+        result.sort((a,b)->a.compareToIgnoreCase(b));
+        return result;
+    }
     private synchronized Entry child(String parent,String name) throws IOException {
         Map<String,Entry> children = index.get(parent);
         if (children == null) {
@@ -110,6 +205,7 @@ final class GameTree {
         throw new FileNotFoundException();
     }
     boolean exists(String path) throws IOException {
+        if(overlayNode(path)!=null) return true;
         try { find(path); return true; } catch(FileNotFoundException ignored) { return false; }
     }
     // Only this named sidecar is visible outside www, never a generic parent path.
@@ -121,9 +217,13 @@ final class GameTree {
         return dict;
     }
     Uri videoUri(String path) throws IOException {
-        return document(find(path).id);
+        EvbArchive.Node node=overlayNode(path);
+        return node==null?document(find(path).id):Uri.fromFile(overlayFile(node));
     }
-    long size(String path) throws IOException { return resource(path).size; }
+    long size(String path) throws IOException {
+        EvbArchive.Node node=overlayNode(path);
+        return node!=null?node.originalSize:resource(path).size;
+    }
     static final class SizeStats {
         final long bytes,files;
         SizeStats(long bytes,long files) { this.bytes=bytes; this.files=files; }
@@ -151,6 +251,8 @@ final class GameTree {
         return new SizeStats(bytes,files);
     }
     InputStream open(String path) throws IOException {
+        EvbArchive.Node node=overlayNode(path);
+        if(node!=null) return new FileInputStream(overlayFile(node));
         InputStream in=resolver.openInputStream(document(resource(path).id));
         if(in==null) throw new FileNotFoundException(path);
         return in;

@@ -22,7 +22,7 @@ final class CutWindow extends LinearLayout {
     private static final int MODE_IDLE=0, MODE_RUNNING=1, MODE_DONE_OK=2, MODE_DONE_ERR=3;
 
     private final MainActivity host;
-    private final Messenger service;
+    private Messenger service;
     private final Listener listener;
     private final Handler handler;
     private final Messenger reply;
@@ -43,7 +43,7 @@ final class CutWindow extends LinearLayout {
     private long started;
     private int n,total;
     private int mode=MODE_IDLE;
-    private boolean collapsed,cancelRequested,released;
+    private boolean collapsed,cancelRequested,released,checking,launchPending;
 
     private final Runnable ticker=new Runnable() {
         @Override public void run() {
@@ -200,7 +200,7 @@ final class CutWindow extends LinearLayout {
     }
     void prepare(String tree,String dir,String source) {
         this.tree=tree; this.dir=dir; this.source=source;
-        mode=MODE_IDLE; cancelRequested=false; started=0; n=total=0; action=""; message="";
+        mode=MODE_IDLE; cancelRequested=checking=launchPending=false; started=0; n=total=0; action=""; message="";
         alternate.setChecked(false);
         title.setText("本地裁剪 · "+source);
         updateDestination();
@@ -209,8 +209,8 @@ final class CutWindow extends LinearLayout {
         setVisibility(VISIBLE);
         renderControls(); updateDetail();
     }
-    void query() {
-        setVisibility(INVISIBLE);
+    void reconnect(Messenger service) {
+        this.service=service; checking=true; renderControls();
         Message msg=Message.obtain(null,CutService.MSG_QUERY);
         msg.replyTo=reply; send(msg);
     }
@@ -225,11 +225,12 @@ final class CutWindow extends LinearLayout {
     }
     boolean isRunning() { return mode==MODE_RUNNING; }
     boolean isBusy() { return mode==MODE_RUNNING; }
+    boolean isChecking() { return checking; }
     boolean isCollapsed() { return collapsed; }
     void expand() { if(collapsed) setCollapsed(false); }
     @Override public void bringToFront() { super.bringToFront(); }
     void cancel() {
-        if(mode!=MODE_RUNNING || cancelRequested) return;
+        if(mode!=MODE_RUNNING || cancelRequested || checking || launchPending || service==null) return;
         cancelRequested=true;
         status.setText("正在取消并清理临时副本…");
         renderControls(); updateDetail();
@@ -242,12 +243,10 @@ final class CutWindow extends LinearLayout {
         listener.onCutClosed(this);
     }
     void serviceDisconnected() {
-        handler.removeCallbacks(ticker);
-        if(mode==MODE_RUNNING) {
-            mode=MODE_DONE_ERR; cancelRequested=false;
-            message="裁剪服务已断开，任务未完成。"; status.setText(message);
-            renderControls(); updateDetail();
-        }
+        handler.removeCallbacksAndMessages(null);
+        service=null; checking=true; launchPending=false;
+        if(getVisibility()==VISIBLE) status.setText("正在重新连接裁剪进程…");
+        renderControls();
     }
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
@@ -279,73 +278,78 @@ final class CutWindow extends LinearLayout {
     private void send(Message msg) {
         if(service==null) return;
         try {service.send(msg);}
-        catch(RemoteException | RuntimeException e) {
-            mode=MODE_DONE_ERR; message="无法连接裁剪进程，请重试。"; status.setText(message);
-            renderControls(); updateDetail();
-        }
+        catch(RemoteException | RuntimeException e) { serviceDisconnected(); }
     }
     private void onBack() {
         if(mode==MODE_RUNNING) {cancel();return;}
         close(true);
     }
     private void confirm() {
-        if(mode!=MODE_IDLE && mode!=MODE_DONE_ERR) return;
+        if(checking || service==null || tree==null || (mode!=MODE_IDLE && mode!=MODE_DONE_ERR)) return;
         new AlertDialog.Builder(host).setTitle("创建独立副本？")
             .setMessage("严禁直接分发裁剪后的 RPG Maker 游戏。此副本仅供 Diffcut Tool 安卓端本机运行，不是 Windows 独立导出。\n\n不会替换原版或覆盖同名目录。")
             .setNegativeButton("取消",null).setPositiveButton("确认裁剪",(d,i)->begin()).show();
     }
     private void begin() {
-        if(mode!=MODE_IDLE && mode!=MODE_DONE_ERR) return;
+        if(checking || service==null || tree==null || (mode!=MODE_IDLE && mode!=MODE_DONE_ERR)) return;
         int strength=new int[]{9,6,3,1}[level.getSelectedItemPosition()];
         boolean convert=webp.isChecked();
         int parallel=threads.getSelectedItemPosition()+1;
         boolean other=alternate.isChecked();
         prefs.edit().putInt("threads",parallel).putInt("level",level.getSelectedItemPosition())
             .putBoolean("webp",convert).apply();
-        mode=MODE_RUNNING; cancelRequested=false; started=SystemClock.uptimeMillis();
+        mode=MODE_RUNNING; cancelRequested=false; launchPending=true; started=SystemClock.uptimeMillis();
         n=0; total=0; action="准备"; message="";
         status.setText("准备"); bar.setIndeterminate(false); bar.setProgress(0);
         renderControls(); updateDetail(); startTicker();
-        Message msg=Message.obtain(null,CutService.MSG_START);
         Bundle data=new Bundle();
         data.putString(CutService.K_TREE,tree); data.putString(CutService.K_DIR,dir);
         data.putString(CutService.K_SOURCE,source); data.putInt(CutService.K_STRENGTH,strength);
         data.putBoolean(CutService.K_WEBP,convert); data.putInt(CutService.K_THREADS,parallel);
         data.putBoolean(CutService.K_ALTERNATE,other);
-        msg.setData(data); msg.replyTo=reply; send(msg);
+        data.putParcelable(CutService.K_REPLY,reply);
+        try { host.startForegroundService(new Intent(host,CutService.class).putExtras(data)); }
+        catch(RuntimeException e) {
+            launchPending=false;
+            applyDone(false,"无法启动裁剪，请返回游戏库后重试。",source,started,0,0);
+        }
     }
     private boolean handleMessage(Message msg) {
-        if(released) return true;
+        if(released || service==null || msg.what!=CutService.MSG_STATE) return true;
+        checking=false; launchPending=false;
         Bundle data=msg.getData();
-        switch(msg.what) {
-            case CutService.MSG_PROGRESS:
-                applyRunning(data.getString(CutService.K_ACTION,""),data.getString(CutService.K_SOURCE,null),
-                    data.getLong(CutService.K_STARTED,started),msg.arg1,msg.arg2);
-                return true;
-            case CutService.MSG_STATE: {
-                String state=data.getString(CutService.K_STATE,CutService.STATE_IDLE);
-                if(CutService.STATE_IDLE.equals(state)) {listener.onCutClosed(this);return true;}
-                if(CutService.STATE_RUNNING.equals(state))
-                    applyRunning(data.getString(CutService.K_ACTION,""),data.getString(CutService.K_SOURCE,null),
-                        data.getLong(CutService.K_STARTED,started),msg.arg1,msg.arg2);
-                else applyDone(data.getBoolean(CutService.K_OK,false),data.getString(CutService.K_MESSAGE,""),
-                        data.getString(CutService.K_SOURCE,null),data.getLong(CutService.K_STARTED,started),
-                        msg.arg1,msg.arg2);
-                return true;
-            }
-            case CutService.MSG_DONE:
-                applyDone(data.getBoolean(CutService.K_OK,false),data.getString(CutService.K_MESSAGE,""),
-                    data.getString(CutService.K_SOURCE,null),data.getLong(CutService.K_STARTED,started),
-                    msg.arg1,msg.arg2);
-                return true;
-            default: return false;
+        String state=data.getString(CutService.K_STATE,CutService.STATE_IDLE);
+        if(CutService.STATE_IDLE.equals(state)) {
+            if(tree==null) listener.onCutClosed(this);
+            else if(mode==MODE_RUNNING) applyDone(false,"裁剪进程已重启，任务未完成。可以重试。",source,started,0,0);
+            else { status.setText("已连接裁剪进程"); renderControls(); }
+            return true;
         }
+        boolean newSpec=started!=data.getLong(CutService.K_STARTED,0) || tree==null;
+        tree=data.getString(CutService.K_TREE,tree); dir=data.getString(CutService.K_DIR,dir);
+        if(newSpec) {
+            threads.setSelection(Math.max(0,Math.min(CutPool.MAX-1,data.getInt(CutService.K_THREADS,CutPool.DEFAULT)-1)));
+            int strength=data.getInt(CutService.K_STRENGTH,9);
+            level.setSelection(strength==1?3:strength==3?2:strength==6?1:0);
+            webp.setChecked(data.getBoolean(CutService.K_WEBP,true));
+            alternate.setChecked(data.getBoolean(CutService.K_ALTERNATE,false));
+        }
+        String src=data.getString(CutService.K_SOURCE,source);
+        long start=data.getLong(CutService.K_STARTED,0);
+        if(CutService.STATE_RUNNING.equals(state)) {
+            cancelRequested=data.getBoolean(CutService.K_CANCELLING,false);
+            applyRunning(data.getString(CutService.K_ACTION,""),src,start,msg.arg1,msg.arg2);
+        } else {
+            applyDone(data.getBoolean(CutService.K_OK,false),data.getString(CutService.K_MESSAGE,""),src,start,msg.arg1,msg.arg2);
+        }
+        return true;
     }
     private void applyRunning(String action,String source,long started,int n,int total) {
         if(source!=null && !source.isEmpty() && !source.equals(this.source)) {
             this.source=source; title.setText("本地裁剪 · "+source); updateDestination();
         }
-        if(mode!=MODE_RUNNING) {mode=MODE_RUNNING; cancelRequested=false; startTicker();}
+        if(mode!=MODE_RUNNING) mode=MODE_RUNNING;
+        startTicker();
         this.action=action==null?"":action; this.started=started>0?started:SystemClock.uptimeMillis();
         this.n=n; this.total=total;
         if(getVisibility()!=VISIBLE) setVisibility(VISIBLE);
@@ -360,6 +364,7 @@ final class CutWindow extends LinearLayout {
         handler.removeCallbacks(ticker);
         if(started>0) this.started=started;
         if(total>0) {this.n=Math.max(this.n,n); this.total=total;}
+        boolean newlyDone=mode!=(ok?MODE_DONE_OK:MODE_DONE_ERR);
         mode=ok?MODE_DONE_OK:MODE_DONE_ERR;
         cancelRequested=false;
         this.message=message==null?"":message;
@@ -368,10 +373,10 @@ final class CutWindow extends LinearLayout {
         status.setText(this.message.isEmpty()?action:this.message);
         bar.setIndeterminate(false); bar.setProgress(ok?bar.getMax():0);
         renderControls(); updateDetail();
-        listener.onCutFinished(ok);
+        if(newlyDone) listener.onCutFinished(ok);
     }
     private void renderControls() {
-        boolean editable=mode==MODE_IDLE || mode==MODE_DONE_ERR;
+        boolean editable=!checking && service!=null && (mode==MODE_IDLE || mode==MODE_DONE_ERR);
         threads.setEnabled(editable); level.setEnabled(editable); webp.setEnabled(editable); alternate.setEnabled(editable);
         start.setEnabled(editable);
         if(mode==MODE_IDLE) start.setText("创建副本");
@@ -379,7 +384,7 @@ final class CutWindow extends LinearLayout {
         else if(mode==MODE_DONE_OK) start.setText("已完成");
         else start.setText("重试");
         if(mode==MODE_RUNNING) {
-            back.setText(cancelRequested?"正在取消…":"取消裁剪"); back.setEnabled(!cancelRequested);
+            back.setText(cancelRequested?"正在取消…":"取消裁剪"); back.setEnabled(!cancelRequested && !checking && !launchPending && service!=null);
         } else {
             back.setText("关闭"); back.setEnabled(true);
         }

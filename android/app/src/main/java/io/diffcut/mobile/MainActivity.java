@@ -7,6 +7,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Messenger;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
@@ -49,6 +51,8 @@ public final class MainActivity extends Activity {
     private ServiceConnection cutConnection;
     private boolean cutBound,restoreCut,restoreCutCollapsed;
     private CutSpec pendingCut;
+    private final Handler cutHandler=new Handler(Looper.getMainLooper());
+    private final Runnable rebindCut=this::ensureCutBound;
 
     private static final class CutSpec {
         final String tree,dir,source;
@@ -144,7 +148,7 @@ public final class MainActivity extends Activity {
         }
         String uri=settings.getString("tree",null);
         if(uri!=null) scan(Uri.parse(uri),false); else drawLibrary();
-        if(restoreCut) ensureCutBound();
+        ensureCutBound();
     }
     private void spacer(LinearLayout parent) { parent.addView(new Space(this),new LinearLayout.LayoutParams(0,1,1)); }
     private void oneLine(TextView t) { t.setSingleLine(); t.setEllipsize(android.text.TextUtils.TruncateAt.END); }
@@ -352,13 +356,21 @@ public final class MainActivity extends Activity {
                 record.put("lastPlayed",System.currentTimeMillis());
                 saveManifest(); dirtyOrder=true;
             } catch(JSONException ignored) { }
-            startActivity(new Intent(this,PlayerActivity.class).putExtra("id",id).putExtra("tree",uri));
+            startActivity(new Intent(this,PlayerActivity.class).putExtra("id",id).putExtra("tree",uri)
+                .putExtra("exe",entry.optString("exe","")));
         });
         gap(panel,compact?6:12);
         LinearLayout buttons=new LinearLayout(this);panel.addView(buttons,-1,-2);
         secondary(buttons,"虚拟按键",()->startActivity(new Intent(this,PadEditor.class).putExtra("id",id)));
         secondary(buttons,"渲染模式",()->new RendererSettings(this,id,entry.optString("engine")).choose(this));
         if(!legacy)secondary(buttons,entry.optBoolean("processed")?"已裁剪":"本地裁剪",()->openCut(folder,entry.optBoolean("processed")));
+        if(!legacy) {
+            gap(panel,8);
+            String exe=entry.optString("exe","");
+            TextView exeButton=action(panel,"EXE 资源覆盖   "+(exe.isEmpty()?"自动":exe),false);
+            exeButton.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);
+            exeButton.setOnClickListener(v->chooseExe(id,entry));
+        }
         if(legacy) {
             gap(panel,10);action(panel,"移除快捷方式",false).setOnClickListener(v->new AlertDialog.Builder(this).setTitle("移除「"+folder+"」？")
                 .setMessage("仅移除旧快捷方式，不删除游戏。移动到新目录时，旧存档不会自动跟随。")
@@ -414,6 +426,11 @@ public final class MainActivity extends Activity {
         String saved=settings.getString("tree",null);
         if(saved==null || readOnly) {pick();return;}
         if(cutWindow!=null) {
+            if(cutWindow.isChecking()) {
+                pendingCut=new CutSpec(saved,DocumentsContract.getTreeDocumentId(Uri.parse(saved)),folder);
+                ensureCutBound();
+                return;
+            }
             if(cutWindow.isBusy()) {
                 cutWindow.bringToFront();
                 cutWindow.expand();
@@ -427,6 +444,7 @@ public final class MainActivity extends Activity {
     }
     private final CutWindow.Listener cutListener=new CutWindow.Listener() {
         @Override public void onCutFinished(boolean success) {
+            pendingCut=null;
             if(!success) return;
             pendingCutRescan=true;
             maybeRescanAfterCut();
@@ -436,6 +454,7 @@ public final class MainActivity extends Activity {
             if(window.getParent() instanceof ViewGroup) ((ViewGroup)window.getParent()).removeView(window);
             if(cutWindow==window) cutWindow=null;
             restoreCut=false;
+            startPendingCut();
         }
     };
     private void startPendingCut() {
@@ -454,31 +473,42 @@ public final class MainActivity extends Activity {
         window.close(clearService);
     }
     private void ensureCutBound() {
-        if(cutBound) return;
+        if(cutBound || isFinishing() || isDestroyed()) return;
+        cutHandler.removeCallbacks(rebindCut);
         cutConnection=new ServiceConnection() {
             @Override public void onServiceConnected(ComponentName name,IBinder binder) {
+                if(cutConnection!=this) return;
                 cutService=new Messenger(binder);
-                if(pendingCut!=null) {restoreCut=false;startPendingCut();}
-                else if(restoreCut) {
-                    restoreCut=false;
-                    if(cutWindow!=null) closeCutWindow(false);
-                    CutWindow window=new CutWindow(MainActivity.this,cutService,cutListener);
-                    cutWindow=window;
-                    window.attach(root);
-                    if(restoreCutCollapsed) window.setCollapsed(true);
-                    window.query();
+                if(cutWindow==null) {
+                    cutWindow=new CutWindow(MainActivity.this,cutService,cutListener);
+                    cutWindow.setVisibility(View.INVISIBLE);
+                    cutWindow.attach(root);
+                    if(restoreCut && restoreCutCollapsed) cutWindow.setCollapsed(true);
                 }
+                restoreCut=false;
+                cutWindow.reconnect(cutService);
             }
-            @Override public void onServiceDisconnected(ComponentName name) {
-                cutService=null;
+            @Override public void onServiceDisconnected(ComponentName name) { lost(); }
+            @Override public void onBindingDied(ComponentName name) { lost(); }
+            @Override public void onNullBinding(ComponentName name) { lost(); }
+            private void lost() {
+                if(cutConnection!=this) return;
+                unbindCut();
                 if(cutWindow!=null) cutWindow.serviceDisconnected();
+                cutHandler.postDelayed(rebindCut,350);
             }
         };
         cutBound=bindService(new Intent(this,CutService.class),cutConnection,BIND_AUTO_CREATE);
         if(!cutBound) {
-            cutConnection=null;pendingCut=null;restoreCut=false;
+            unbindCut(); pendingCut=null; restoreCut=false;
+            if(cutWindow!=null) cutWindow.serviceDisconnected();
             Toast.makeText(this,"无法启动本地裁剪服务",Toast.LENGTH_LONG).show();
         }
+    }
+    private void unbindCut() {
+        ServiceConnection connection=cutConnection;
+        cutBound=false; cutConnection=null; cutService=null;
+        if(connection!=null) try {unbindService(connection);} catch(IllegalArgumentException ignored) { }
     }
     private void maybeRescanAfterCut() {
         if(!pendingCutRescan || !resumed || busy || isFinishing() || isDestroyed()) return;
@@ -506,6 +536,51 @@ public final class MainActivity extends Activity {
                     } else target.put("measureFailed",true);
                 } catch(JSONException ignored) { }
                 if(id.equals(selected)) drawLibrary();
+            });
+        });
+    }
+    private void chooseExe(String id,JSONObject entry) {
+        if(busy) return;
+        String uri=entry.optString("tree");
+        if(uri.isEmpty()) return;
+        worker.execute(()->{
+            List<String> exes; String error=null;
+            try { exes=GameTree.findExeFiles(MainActivity.this,Uri.parse(uri)); }
+            catch(Exception e) {
+                exes=null;
+                error=e.getMessage()==null?"无法读取游戏目录":e.getMessage();
+            }
+            final List<String> found=exes; final String message=error;
+            runOnUiThread(()->{
+                if(isFinishing() || isDestroyed()) return;
+                if(found==null) {
+                    Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if(found.isEmpty()) {
+                    Toast.makeText(this,"游戏目录内未找到 EXE 文件",Toast.LENGTH_LONG).show();
+                    return;
+                }
+                List<String> choices=new ArrayList<>();
+                choices.add("自动（默认）");
+                choices.addAll(found);
+                String current=entry.optString("exe","");
+                int checked=0;
+                for(int i=0;i<found.size();i++)
+                    if(found.get(i).equalsIgnoreCase(current)) {checked=i+1;break;}
+                new AlertDialog.Builder(this).setTitle("选择 EnigmaVB 资源覆盖")
+                    .setSingleChoiceItems(choices.toArray(new String[0]),checked,(dialog,which)->{
+                        try {
+                            String selected=which==0?"":choices.get(which);
+                            if(selected.isEmpty()) entry.remove("exe"); else entry.put("exe",selected);
+                            manifest.put(id,entry);
+                            saveManifest();
+                        } catch(JSONException ignored) { }
+                        dialog.dismiss();
+                        drawLibrary();
+                        Toast.makeText(this,"已保存选择，启动时将检查 EXE 资源",Toast.LENGTH_SHORT).show();
+                    })
+                    .setNegativeButton("取消",null).show();
             });
         });
     }
@@ -599,6 +674,7 @@ public final class MainActivity extends Activity {
                             .put("engine",game.engine).put("delta",game.delta).put("mtime",folder.mtime)
                             .put("processed",game.delta || game.exists("js/cgt-webp.json") || game.exists("js/cgt-audio.json") || game.shared());
                         if(prev!=null) entry.put("lastPlayed",prev.optLong("lastPlayed",0));
+                        if(prev!=null && prev.has("exe")) entry.put("exe",prev.optString("exe",""));
                         metadata(game,id,entry); found.put(id,entry);
                     } catch(IOException bad) { ignored++; }
                 }
@@ -625,8 +701,11 @@ public final class MainActivity extends Activity {
                 if(ok){
                     for(Map.Entry<String,JSONObject> game:found.entrySet()) {
                         JSONObject old=manifest.get(game.getKey());
-                        if(old!=null && old.optLong("lastPlayed",0)>game.getValue().optLong("lastPlayed",0)) try {
-                            game.getValue().put("lastPlayed",old.optLong("lastPlayed",0));
+                        if(old!=null) try {
+                            if(old.optLong("lastPlayed",0)>game.getValue().optLong("lastPlayed",0))
+                                game.getValue().put("lastPlayed",old.optLong("lastPlayed",0));
+                            if(old.has("exe")) game.getValue().put("exe",old.optString("exe"));
+                            else game.getValue().remove("exe");
                         } catch(JSONException badEntry) { }
                         manifest.put(game.getKey(),game.getValue());
                     }
@@ -697,10 +776,8 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         if(cutWindow!=null) {cutWindow.release();cutWindow=null;}
-        if(cutBound) {
-            try {unbindService(cutConnection);} catch(RuntimeException ignored) { }
-            cutBound=false;cutConnection=null;cutService=null;
-        }
+        cutHandler.removeCallbacks(rebindCut);
+        unbindCut();
         worker.shutdownNow();
         super.onDestroy();
     }

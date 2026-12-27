@@ -4,37 +4,79 @@ import android.app.*;
 import android.content.*;
 import android.net.Uri;
 import android.os.*;
-import java.io.*;
-import java.util.*;
+import java.io.InterruptedIOException;
+import java.util.UUID;
 
-/** Runs one crop at a time in :cut so the library/player process stays responsive.
- *  The UI binds while it needs progress; the service keeps the job state for rebinds. */
+/** One started foreground job in :cut. The library binds only to observe and cancel it. */
 public final class CutService extends Service {
-    static final int MSG_START=1, MSG_QUERY=2, MSG_CANCEL=3, MSG_CLEAR=4;
-    static final int MSG_PROGRESS=5, MSG_STATE=6, MSG_DONE=7;
-    static final String
-        K_TREE="tree", K_DIR="dir", K_SOURCE="source", K_STRENGTH="strength",
-        K_WEBP="webp", K_THREADS="threads", K_ALTERNATE="alternate",
+    static final int MSG_QUERY=2, MSG_CANCEL=3, MSG_CLEAR=4, MSG_STATE=6;
+    static final String K_TREE="tree", K_DIR="dir", K_SOURCE="source", K_STRENGTH="strength",
+        K_WEBP="webp", K_THREADS="threads", K_ALTERNATE="alternate", K_REPLY="reply",
         K_ACTION="action", K_MESSAGE="message", K_OK="ok", K_STARTED="started",
-        K_STATE="state", K_N="n", K_TOTAL="total";
+        K_STATE="state", K_CANCELLING="cancelling", K_STAGE="stage";
     static final String STATE_IDLE="idle", STATE_RUNNING="running", STATE_DONE="done";
+    private static final String CHANNEL="local_crop";
+    private static final int NOTIFICATION=4926;
 
-    private final Object lock=new Object();
+    // All controller state lives on the service main thread; only the crop and cleanup run off-thread.
+    private final Handler main=new Handler(Looper.getMainLooper());
     private final Messenger messenger=new Messenger(new Handler(Looper.getMainLooper(),this::handle));
     private Messenger reply;
-    private boolean running,cancelling,hasResult,success;
-    private String source,action="",message="";
-    private int n,total;
-    private long started,lastSent;
+    private SharedPreferences journal;
+    private Bundle spec;
+    private boolean recovering,cancelling,success,destroyed;
+    private String state=STATE_IDLE, action="", message="";
+    private int n,total,startId;
+    private long started;
     private Thread worker;
 
+    @Override public void onCreate() {
+        super.onCreate();
+        journal=getSharedPreferences("cut_job",MODE_PRIVATE);
+        if(!journal.contains(K_TREE)) return;
+        spec=new Bundle();
+        for(String key:new String[]{K_TREE,K_DIR,K_SOURCE,K_STAGE}) spec.putString(key,journal.getString(key,""));
+        spec.putInt(K_STRENGTH,journal.getInt(K_STRENGTH,9));
+        spec.putInt(K_THREADS,journal.getInt(K_THREADS,CutPool.DEFAULT));
+        spec.putBoolean(K_WEBP,journal.getBoolean(K_WEBP,true));
+        spec.putBoolean(K_ALTERNATE,journal.getBoolean(K_ALTERNATE,false));
+        if(journal.getBoolean(K_STATE,false)) {
+            state=STATE_RUNNING; recovering=true; action="正在检查上次中断的裁剪…";
+            Bundle abandoned=spec;
+            worker=new Thread(()->{
+                String text="裁剪进程已中断，任务未完成。可以重试。";
+                try {
+                    CutJob.cleanAbandoned(getContentResolver(),Uri.parse(abandoned.getString(K_TREE)),
+                        abandoned.getString(K_DIR),abandoned.getString(K_STAGE));
+                } catch(Exception e) {
+                    android.util.Log.w("DiffcutCut","无法清理中断的临时副本",e);
+                    text="裁剪进程已中断，可能留有临时副本。可以重试。";
+                }
+                final String result=text;
+                main.post(()->finish(false,result));
+            },"crop-recovery");
+            worker.start();
+        } else {
+            state=STATE_DONE; success=journal.getBoolean(K_OK,false);
+            message=journal.getString(K_MESSAGE,"");
+        }
+    }
+
     private boolean handle(Message msg) {
-        if(msg.replyTo!=null) synchronized(lock){reply=msg.replyTo;}
+        if(msg.replyTo!=null) reply=msg.replyTo;
         switch(msg.what) {
-            case MSG_START: start(msg.getData()); break;
             case MSG_QUERY: snapshot(); break;
-            case MSG_CANCEL: cancel(); break;
-            case MSG_CLEAR: clear(); break;
+            case MSG_CANCEL:
+                if(STATE_RUNNING.equals(state) && !recovering && !cancelling && worker!=null) {
+                    cancelling=true; action="正在取消并清理临时副本…";
+                    worker.interrupt(); snapshot();
+                }
+                break;
+            case MSG_CLEAR:
+                if(!STATE_RUNNING.equals(state)) {
+                    journal.edit().clear().commit(); spec=null; state=STATE_IDLE;
+                }
+                break;
             default: break;
         }
         return true;
@@ -42,127 +84,103 @@ public final class CutService extends Service {
 
     @Override public IBinder onBind(Intent intent) { return messenger.getBinder(); }
 
-    private void start(Bundle data) {
-        String tree=data.getString(K_TREE),dir=data.getString(K_DIR),source=data.getString(K_SOURCE);
-        if(tree==null || dir==null || source==null) { finish(false,"裁剪参数不完整"); return; }
-        final Uri uri=Uri.parse(tree);
-        final int strength=data.getInt(K_STRENGTH,9),threads=data.getInt(K_THREADS,CutPool.DEFAULT);
-        final boolean webp=data.getBoolean(K_WEBP,true),alternate=data.getBoolean(K_ALTERNATE,false);
-        long startAt;
-        synchronized(lock) {
-            if(running) { snapshot(); return; }
-            running=true; cancelling=false; hasResult=false; success=false;
-            message=""; this.source=source; action="准备"; n=0; total=0;
-            started=SystemClock.uptimeMillis(); lastSent=0; startAt=started;
+    @Override public int onStartCommand(Intent intent,int flags,int id) {
+        startId=id;
+        Bundle data=intent==null?null:intent.getExtras();
+        if(data!=null) {
+            Messenger client=data.getParcelable(K_REPLY);
+            if(client!=null) reply=client;
         }
-        progress("准备",0,0,startAt,true);
+        String source=STATE_RUNNING.equals(state) && spec!=null?spec.getString(K_SOURCE):
+            data==null?null:data.getString(K_SOURCE);
+        startForeground(NOTIFICATION,notification(source));
+        if(STATE_RUNNING.equals(state)) { snapshot(); return START_NOT_STICKY; }
+        if(data==null || data.getString(K_TREE)==null || data.getString(K_DIR)==null || source==null) {
+            finish(false,"裁剪参数不完整"); return START_NOT_STICKY;
+        }
+        spec=new Bundle(data); spec.remove(K_REPLY);
+        spec.putString(K_STAGE,".dc-"+UUID.randomUUID());
+        state=STATE_RUNNING; cancelling=false; success=false;
+        action="准备"; message=""; n=total=0; started=SystemClock.uptimeMillis();
+        if(!save(true)) {
+            finish(false,"无法保存裁剪状态，未开始裁剪。"); return START_NOT_STICKY;
+        }
+        snapshot();
+        final Bundle job=spec;
         worker=new Thread(()->{
+            long[] last={0};
             try {
-                String result=new CutJob(getContentResolver(),uri,dir,source,strength,webp,threads,alternate,
-                    (stage,done,steps)->progress(stage,done,steps,0,false)).run();
-                finish(true,result);
+                String result=new CutJob(getContentResolver(),Uri.parse(job.getString(K_TREE)),job.getString(K_DIR),
+                    job.getString(K_SOURCE),job.getInt(K_STRENGTH,9),job.getBoolean(K_WEBP,true),
+                    job.getInt(K_THREADS,CutPool.DEFAULT),job.getBoolean(K_ALTERNATE,false),job.getString(K_STAGE),
+                    (stage,done,steps)->{
+                        long now=SystemClock.uptimeMillis();
+                        if(now-last[0]<160 && done!=steps) return;
+                        last[0]=now;
+                        main.post(()->{
+                            if(destroyed || spec!=job || !STATE_RUNNING.equals(state) || cancelling) return;
+                            action=stage; n=done; total=steps; snapshot();
+                        });
+                    }).run();
+                main.post(()->finish(true,result));
             } catch(Exception | OutOfMemoryError | LinkageError e) {
                 android.util.Log.w("DiffcutCut","任务停止",e);
-                String text=e instanceof InterruptedIOException?"已取消"
-                    :e instanceof OutOfMemoryError?"设备内存不足":e.getMessage();
-                finish(false,text==null?"读取或写入失败，请核对目录权限和剩余空间。":text);
+                main.post(()->{
+                    String reason=cancelling || e instanceof InterruptedIOException?"裁剪已取消，未发布副本。":
+                        e.getMessage()==null?"裁剪失败："+e.getClass().getSimpleName():e.getMessage();
+                    finish(false,reason);
+                });
             }
-        },"RPG-Cut");
+        },"crop-worker");
         worker.start();
+        return START_NOT_STICKY;
     }
 
-    private void progress(String stage,int done,int steps,long fixedStart,boolean force) {
-        long start;
-        synchronized(lock) {
-            if(steps>0) {total=steps;}
-            n=done; action=stage;
-            start=fixedStart>0?fixedStart:started;
-        }
-        sendProgress(stage,done,total,start,force);
+    private Notification notification(String source) {
+        NotificationManager manager=getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL,"本地裁剪",NotificationManager.IMPORTANCE_LOW));
+        Intent open=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent pending=PendingIntent.getActivity(this,0,open,PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("Diffcut Tool 正在裁剪").setContentText(source==null?"本地裁剪":source)
+            .setContentIntent(pending).setOngoing(true).setOnlyAlertOnce(true).build();
     }
 
-    private void sendProgress(String stage,int done,int steps,long startAt,boolean force) {
-        long now=SystemClock.uptimeMillis();
-        synchronized(lock) {
-            if(!force && done<steps && done>1 && now-lastSent<150) return;
-            lastSent=now;
-        }
-        Message msg=Message.obtain(null,MSG_PROGRESS);
-        msg.arg1=done; msg.arg2=steps;
-        Bundle data=new Bundle();
-        data.putString(K_ACTION,stage); data.putString(K_SOURCE,source); data.putLong(K_STARTED,startAt);
-        msg.setData(data);
-        send(msg);
+    private boolean save(boolean running) {
+        if(spec==null) return false;
+        SharedPreferences.Editor out=journal.edit();
+        for(String key:new String[]{K_TREE,K_DIR,K_SOURCE,K_STAGE}) out.putString(key,spec.getString(key));
+        return out.putInt(K_STRENGTH,spec.getInt(K_STRENGTH,9)).putInt(K_THREADS,spec.getInt(K_THREADS,CutPool.DEFAULT))
+            .putBoolean(K_WEBP,spec.getBoolean(K_WEBP,true)).putBoolean(K_ALTERNATE,spec.getBoolean(K_ALTERNATE,false))
+            .putBoolean(K_STATE,running).putBoolean(K_OK,success).putString(K_MESSAGE,message).commit();
     }
 
     private void finish(boolean ok,String text) {
-        boolean notify;
-        long start; int done,steps;
-        synchronized(lock) {
-            notify=running||!hasResult;
-            running=false; cancelling=false; hasResult=true; success=ok;
-            message=text==null?"":text;
-            action=ok?"已完成":"已停止";
-            if(ok && total>0) n=total;
-            worker=null; start=started; done=n; steps=total;
+        if(destroyed) return;
+        success=ok; message=text; state=STATE_DONE;
+        cancelling=recovering=false; worker=null;
+        if(!save(false)) android.util.Log.w("DiffcutCut","未保存裁剪结果");
+        snapshot();
+        if(startId!=0) {
+            stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(startId); startId=0;
         }
-        if(!notify) return;
-        Message msg=Message.obtain(null,MSG_DONE);
-        msg.arg1=done; msg.arg2=steps;
-        Bundle data=new Bundle();
-        data.putBoolean(K_OK,ok); data.putString(K_MESSAGE,message); data.putString(K_SOURCE,source);
-        data.putString(K_ACTION,action); data.putLong(K_STARTED,start);
-        msg.setData(data);
-        send(msg);
     }
 
     private void snapshot() {
-        String state,src,act,text;
-        int done,steps; long start; boolean ok;
-        synchronized(lock) {
-            state=running?STATE_RUNNING:hasResult?STATE_DONE:STATE_IDLE;
-            src=source; act=action; text=message; done=n; steps=total; start=started; ok=success;
-        }
-        Message msg=Message.obtain(null,MSG_STATE);
-        msg.arg1=done; msg.arg2=steps;
-        Bundle data=new Bundle();
-        data.putString(K_STATE,state); data.putString(K_SOURCE,src==null?"":src);
-        data.putString(K_ACTION,act==null?"":act); data.putString(K_MESSAGE,text==null?"":text);
-        data.putLong(K_STARTED,start); data.putBoolean(K_OK,ok);
+        if(reply==null) return;
+        Message msg=Message.obtain(null,MSG_STATE,n,total);
+        Bundle data=spec==null?new Bundle():new Bundle(spec);
+        data.remove(K_STAGE);
+        data.putString(K_STATE,state); data.putString(K_ACTION,action); data.putString(K_MESSAGE,message);
+        data.putLong(K_STARTED,started); data.putBoolean(K_OK,success); data.putBoolean(K_CANCELLING,cancelling||recovering);
         msg.setData(data);
-        send(msg);
-    }
-
-    private void cancel() {
-        Thread target; String stage; int done,steps; long start;
-        synchronized(lock) {
-            if(!running || cancelling) return;
-            cancelling=true; stage="正在取消并清理临时副本…";
-            target=worker; done=n; steps=total; start=started;
-        }
-        if(target!=null) target.interrupt();
-        sendProgress(stage,done,steps,start,true);
-    }
-
-    private void clear() {
-        synchronized(lock) {
-            if(running) return;
-            hasResult=false; message=""; source=null; action=""; n=total=0; started=0;
-        }
-    }
-
-    private void send(Message msg) {
-        Messenger target;
-        synchronized(lock){target=reply;}
-        if(target==null) return;
-        try { target.send(msg); }
-        catch(RemoteException | RuntimeException ignored) { }
+        try { reply.send(msg); }
+        catch(RemoteException | RuntimeException e) { reply=null; }
     }
 
     @Override public void onDestroy() {
-        Thread target;
-        synchronized(lock){target=worker; running=false; cancelling=true; worker=null;}
-        if(target!=null) target.interrupt();
+        destroyed=true;
+        if(worker!=null && !recovering) worker.interrupt();
         super.onDestroy();
     }
 }

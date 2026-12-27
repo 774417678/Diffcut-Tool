@@ -80,6 +80,7 @@ public final class PlayerActivity extends Activity {
         new Thread(()->{
             try {
                 GameTree tree=new GameTree(this,Uri.parse(getIntent().getStringExtra("tree")));
+                String overlayNotice=tree.mountExe(getIntent().getStringExtra("exe"));
                 LinkedSaves link=tree.linkedSaves(message->runOnUiThread(()->{
                     if(!isFinishing()&&!isDestroyed() && !saveNotice) {
                         saveNotice=true;
@@ -96,11 +97,11 @@ public final class PlayerActivity extends Activity {
                     saves=link;
                     renderer=new RendererSettings(this,id,tree.engine);
                     plan=renderer.plan(link!=null);
-                    if(link!=null) launch();
-                    else new AlertDialog.Builder(this).setTitle("游戏目录尚未授权写入")
-                        .setMessage("要将游戏存档同步到 save，请返回游戏库，在「设置 → 游戏库与维护 → 目录与存档授权」中重新授权游戏库目录。继续以旧模式启动时，本次存档仅保留在应用内。")
-                        .setPositiveButton("返回游戏库",(d,i)->finish())
-                        .setNegativeButton("用旧模式启动",(d,i)->launch())
+                    if(overlayNotice==null) launchWithSaveCheck();
+                    else new AlertDialog.Builder(this).setTitle("所选 EXE 未生效")
+                        .setMessage(overlayNotice+" 可以不使用 EXE 覆盖，按自动模式启动。")
+                        .setPositiveButton("按自动模式启动",(d,i)->launchWithSaveCheck())
+                        .setNegativeButton("返回游戏库",(d,i)->finish())
                         .setOnCancelListener(d->finish()).show();
                 });
             } catch(Exception e) {
@@ -111,6 +112,15 @@ public final class PlayerActivity extends Activity {
             }
         },"mount-game").start();
     }
+    private void launchWithSaveCheck() {
+        if(saves!=null) launch();
+        else new AlertDialog.Builder(this).setTitle("游戏目录尚未授权写入")
+            .setMessage("要将游戏存档同步到 save，请返回游戏库，在「设置 → 游戏库与维护 → 目录与存档授权」中重新授权游戏库目录。继续以旧模式启动时，本次存档仅保留在应用内。")
+            .setPositiveButton("返回游戏库",(d,i)->finish())
+            .setNegativeButton("用旧模式启动",(d,i)->launch())
+            .setOnCancelListener(d->finish()).show();
+    }
+
     private boolean current(int token) {
         return token==attempt && !isFinishing() && !isDestroyed();
     }

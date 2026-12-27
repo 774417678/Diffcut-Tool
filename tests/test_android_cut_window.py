@@ -47,7 +47,9 @@ public class CutWindowProbe {
 
     def test_crop_runs_in_overlay_service_not_activity(self):
         manifest = (ROOT / 'android/app/src/main/AndroidManifest.xml').read_text('utf-8')
-        self.assertIn('<service android:name=".CutService" android:exported="false" android:process=":cut"/>', manifest)
+        self.assertIn('android:process=":cut"', manifest)
+        self.assertIn('android:foregroundServiceType="dataSync"', manifest)
+        self.assertIn('android.permission.FOREGROUND_SERVICE_DATA_SYNC', manifest)
         self.assertNotIn('CutActivity', manifest)
         self.assertFalse((JAVA / 'CutActivity.java').exists())
 
@@ -64,6 +66,14 @@ public class CutWindowProbe {
         self.assertIn('大小   ', main)
         self.assertIn('SizeFormat.bytes', main)
         self.assertIn('GameTree.SizeStats', main)
+
+        service = (JAVA / 'CutService.java').read_text('utf-8')
+        self.assertIn('host.startForegroundService', window)
+        self.assertIn('startForeground(NOTIFICATION', service)
+        self.assertIn('stopForeground(STOP_FOREGROUND_REMOVE)', service)
+        self.assertIn('CutJob.cleanAbandoned', service)
+        self.assertIn('cutWindow.reconnect(cutService)', main)
+        self.assertIn('onBindingDied', main)
 
         tree = (JAVA / 'GameTree.java').read_text('utf-8')
         self.assertIn('SizeStats sizeStats()', tree)
