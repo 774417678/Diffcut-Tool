@@ -34,6 +34,7 @@ jobs:
           import os
           import re
           import subprocess
+          import sys
           from pathlib import Path
 
           manifest = Path('android/app/src/main/AndroidManifest.xml').read_text('utf-8')
@@ -73,12 +74,12 @@ jobs:
           build = os.environ.get('EVENT') == 'workflow_dispatch' or (
               previous is not None and tuple(map(int, version.split('.'))) > previous and int(version_code) > previous_code)
           if exists:
-              print('Release tag ' + tag + ' already exists; skipping')
+              print('Release tag ' + tag + ' already exists; skipping', file=sys.stderr)
               build = False
           elif not build:
-              print('Both Android versions must increase (' + version + '); skipping')
+              print('Both Android versions must increase (' + version + '); skipping', file=sys.stderr)
           else:
-              print('Building Android ' + version)
+              print('Building Android ' + version, file=sys.stderr)
           print('release=' + ('true' if build else 'false'))
           print('version=' + version)
           print('tag=' + tag)
