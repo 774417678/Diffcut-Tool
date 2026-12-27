@@ -89,17 +89,23 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Set up Android SDK
         if: steps.version.outputs.release == 'true'
         uses: android-actions/setup-android@v3
 
+      - name: Set up Gradle
+        if: steps.version.outputs.release == 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
       - name: Install Android build dependencies
         if: steps.version.outputs.release == 'true'
         run: |
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" \
+          sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0" \
             "platform-tools" "ndk;25.1.8937393" "cmake;3.22.1"
 
       - name: Restore signing keystore
@@ -123,8 +129,17 @@ jobs:
           DIFFCUT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'android' }}
           DIFFCUT_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'android' }}
         run: |
-          python3 android/build_debug_linux.py
-          ls -l "android/app/build/Diffcut-Android-v${{ steps.version.outputs.version }}-debug.apk"
+          set -euo pipefail
+          gradle -p android --no-daemon :app:assembleDebug
+          source_apk=android/app/build/outputs/apk/debug/app-debug.apk
+          output_apk="android/app/build/Diffcut-Android-v${{ steps.version.outputs.version }}-debug.apk"
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          "$tools/zipalign" -c -P 16 4 "$source_apk"
+          "$tools/apksigner" sign --ks "$DIFFCUT_KEYSTORE" --ks-key-alias "$DIFFCUT_KEY_ALIAS" \
+            --ks-pass env:DIFFCUT_KEYSTORE_PASSWORD --key-pass env:DIFFCUT_KEY_PASSWORD \
+            --out "$output_apk" "$source_apk"
+          "$tools/apksigner" verify --print-certs "$output_apk"
+          ls -l "$output_apk"
 
       - name: Upload APK artifact
         if: steps.version.outputs.release == 'true'
