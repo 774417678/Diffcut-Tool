@@ -60,10 +60,18 @@ class PickerTests {
             if(text.Contains("差分"))delta++;
         };
         var defaults = new StoragePaths();
-        Check(defaults.level==9 && defaults.workers==10 && defaults.share && defaults.webp==1 && defaults.webpMethod==6 && defaults.webpQuality==92 && !defaults.audioEnabled && defaults.audioQuality==7 && defaults.unity==0 && !defaults.unityDiff && defaults.withBundles && defaults.quality==255 && defaults.threads==6,"default compression profile");
+        Check(defaults.theme=="dark" && defaults.level==9 && defaults.workers==12 && defaults.share && defaults.webp==1 && defaults.webpMethod==6 && defaults.webpQuality==92 && !defaults.audioEnabled && defaults.audioQuality==7 && defaults.unity==0 && !defaults.unityDiff && defaults.withBundles && defaults.quality==255 && defaults.threads==14,"default compression profile");
         var settings=Path.Combine(Library.Base,"diffcut-paths.json");
         File.WriteAllText(settings,"{\"game\":\"game\"}");
         Check(StoragePaths.Load().runtime=="runtime" && StoragePaths.Load().ntfs=="auto" && !StoragePaths.Load().rgssDelta && StoragePaths.Load().deltaWorkers==2 && !StoragePaths.Load().deltaDirect,"legacy performance settings default to two workers and no RGBA direct");
+        var legacy = StoragePaths.Load();
+        Check(legacy.theme=="dark" && legacy.workers==12 && legacy.threads==14,"missing keys inherit new defaults");
+        File.WriteAllText(settings,"{\"theme\":\"system\",\"workers\":10,\"threads\":6}");
+        var custom = StoragePaths.Load();
+        Check(custom.theme=="system" && custom.workers==10 && custom.threads==6,"explicit existing settings stay unchanged");
+        File.WriteAllText(settings,"{\"theme\":\"invalid\",\"workers\":0,\"threads\":17}");
+        var invalid = StoragePaths.Load();
+        Check(invalid.theme=="dark" && invalid.workers==12 && invalid.threads==14,"invalid values use new defaults");
         foreach(var count in new[]{-1,0,1,2,3,4,5}) {
             File.WriteAllText(settings,"{\"deltaWorkers\":"+count+"}");
             var current=StoragePaths.Load();
@@ -87,7 +95,7 @@ class PickerTests {
             Button(dialog,"开始重打包").PerformClick();
             var result=dialog.Result;
             Check(result.unity==2 && result.quality==190 && result.threads==4 && !result.withBundles && !result.unityDiff,"repack result");
-            Check(StoragePaths.Load().unity==0 && StoragePaths.Load().threads==6 && !StoragePaths.Load().withBundles,"repack leaves defaults intact");
+            Check(StoragePaths.Load().unity==0 && StoragePaths.Load().threads==14 && !StoragePaths.Load().withBundles,"repack leaves defaults intact");
         }
         TestWorkerLaunchInfo();
         new StoragePaths {updates=false}.Save();

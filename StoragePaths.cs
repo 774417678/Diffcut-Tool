@@ -5,6 +5,7 @@ using System.Web.Script.Serialization;
 // Keep the paths file beside the launcher. Relative settings follow the portable folder.
 public sealed class StoragePaths {
     internal const string DefaultGame = "game";
+    internal const int DefaultWorkers = 12, DefaultUnityThreads = 14;
     internal const int DefaultDeltaWorkers = 2, MaxDeltaWorkers = 4;
     public string runtime { get; set; }
     public string game { get; set; }
@@ -31,15 +32,15 @@ public sealed class StoragePaths {
     public int quality { get; set; }
     public int threads { get; set; }
     public StoragePaths() {
-        runtime = "runtime"; game = DefaultGame; theme = "system"; ntfs = "auto";
+        runtime = "runtime"; game = DefaultGame; theme = "dark"; ntfs = "auto";
         agent = updates = doubleClick = share = true;
-        level = 9; workers = 10; deltaWorkers = DefaultDeltaWorkers; webp = 1; webpMethod = 6; webpQuality = 92;
-        unity = 0; unityDiff = false; withBundles = true; quality = 255; threads = 6; audioEnabled = false; audioQuality = 7;
+        level = 9; workers = DefaultWorkers; deltaWorkers = DefaultDeltaWorkers; webp = 1; webpMethod = 6; webpQuality = 92;
+        unity = 0; unityDiff = false; withBundles = true; quality = 255; threads = DefaultUnityThreads; audioEnabled = false; audioQuality = 7;
     }
     internal void Normalize() {
-        if (theme != "light" && theme != "dark") theme = "system";
+        if (theme != "light" && theme != "dark" && theme != "system") theme = "dark";
         if (level != 1 && level != 3 && level != 6 && level != 9) level = 9;
-        if (workers < 1 || workers > 16) workers = 10;
+        if (workers < 1 || workers > 16) workers = DefaultWorkers;
         deltaWorkers = ValidDeltaWorkers(deltaWorkers);
         if (webp < 0 || webp > 2) webp = 1;
         if (webpMethod < 0 || webpMethod > 6) webpMethod = 6;
@@ -48,7 +49,7 @@ public sealed class StoragePaths {
         if (unity < 0 || unity > 3) unity = 0;
         if (audioQuality < 1 || audioQuality > 9) audioQuality = 7;
         if (quality < 1 || quality > 255) quality = 255;
-        if (threads < 1 || threads > 16) threads = 6;
+        if (threads < 1 || threads > 16) threads = DefaultUnityThreads;
     }
     internal static int ValidDeltaWorkers(int count) {
         return count >= 0 && count <= MaxDeltaWorkers ? count : DefaultDeltaWorkers;
