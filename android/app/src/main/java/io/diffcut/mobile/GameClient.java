@@ -19,6 +19,8 @@ final class GameClient extends WebViewClient {
     private final byte[] toolsScript;
     private final byte[] fpsScript;
     volatile boolean clickToMove=true;
+    volatile boolean autoSaveEnabled=true;
+    volatile int autoSaveMinutes=5;
     GameClient(GameTree tree,String host,android.content.res.AssetManager assets) throws Exception {
         this(tree,host,assets,false,false);
     }
@@ -84,7 +86,10 @@ final class GameClient extends WebViewClient {
         if(path.equalsIgnoreCase("MV".equals(tree.engine)?"js/rpg_managers.js":"js/rmmz_managers.js")) {
             byte[] source=DeltaImages.read(tree,path,4*1024*1024);
             if(saveScript!=null) source=append(source,saveScript);
-            if(toolsScript!=null) source=append(source,toolsScript);
+            if(toolsScript!=null) {
+                source=append(source,toolsScript);
+                source=append(source,("if(window.DiffcutTools && DiffcutTools.setAutoSave) DiffcutTools.setAutoSave("+autoSaveEnabled+","+autoSaveMinutes+");").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
             if(database!=null) source=append(source,database);
             return source;
         }

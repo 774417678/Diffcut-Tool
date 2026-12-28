@@ -57,12 +57,29 @@ public final class PlayerActivity extends Activity {
     private LinkedSaves saves;
     private boolean saveNotice;
     private String id;
+    private AutoSaveStore autoSaves;
     private MenuHandle menu;
     private PanelDialog optionsDialog;
     void rememberClickToMove(GameScript source,boolean on) {
         if(scripts!=source || resources==null || isFinishing() || isDestroyed())return;
         resources.clickToMove=on;
         getSharedPreferences("game_input",MODE_PRIVATE).edit().putBoolean(id,on).apply();
+    }
+    boolean autoSaveEnabled() { return getSharedPreferences("game_input",MODE_PRIVATE).getBoolean("autosave."+id+".enabled",true); }
+    int autoSaveMinutes() {
+        int value=getSharedPreferences("game_input",MODE_PRIVATE).getInt("autosave."+id+".minutes",5);
+        return Math.max(1,Math.min(1440,value));
+    }
+    int autoSaveLimit() {
+        int value=getSharedPreferences("game_input",MODE_PRIVATE).getInt("autosave."+id+".limit",20);
+        return Math.max(1,Math.min(200,value));
+    }
+    AutoSaveStore autoSaveStore() { return autoSaves; }
+    void rememberAutoSave(boolean enabled,int minutes,int limit) {
+        getSharedPreferences("game_input",MODE_PRIVATE).edit()
+            .putBoolean("autosave."+id+".enabled",enabled)
+            .putInt("autosave."+id+".minutes",Math.max(1,Math.min(1440,minutes)))
+            .putInt("autosave."+id+".limit",Math.max(1,Math.min(200,limit))).apply();
     }
     int dp(int n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private void immersive() {
@@ -80,6 +97,7 @@ public final class PlayerActivity extends Activity {
         new Thread(()->{
             try {
                 GameTree tree=new GameTree(this,Uri.parse(getIntent().getStringExtra("tree")));
+                AutoSaveStore store=new AutoSaveStore(this,id,tree);
                 String overlayNotice=tree.mountExe(getIntent().getStringExtra("exe"));
                 LinkedSaves link=tree.linkedSaves(message->runOnUiThread(()->{
                     if(!isFinishing()&&!isDestroyed() && !saveNotice) {
@@ -95,6 +113,7 @@ public final class PlayerActivity extends Activity {
                     }
                     mounted=tree;
                     saves=link;
+                    autoSaves=store;
                     renderer=new RendererSettings(this,id,tree.engine);
                     plan=renderer.plan(link!=null);
                     if(overlayNotice==null) launchWithSaveCheck();
@@ -133,7 +152,7 @@ public final class PlayerActivity extends Activity {
         android.util.Log.i("Diffcut","Renderer "+mounted.engine+" "+plan.current+" attempt="+token);
         new Thread(()->{
             GameOrigin origin;
-            try { origin=gecko?new GameOrigin(this,id):null; }
+            try { origin=gecko?new GameOrigin(this,id,mounted):null; }
             catch(Exception e) {
                 android.util.Log.e("Diffcut","Local origin unavailable",e);
                 runOnUiThread(()->failure(token,false,"本地服务启动失败"));
@@ -145,6 +164,8 @@ public final class PlayerActivity extends Activity {
                 GameClient client=new GameClient(mounted,host,getAssets(),saves!=null,true,MainActivity.deltaWorkers(perf),
                     perf.getBoolean("deltaRgba",true),perf.getBoolean("largeTextures",true),canvas);
                 client.clickToMove=getSharedPreferences("game_input",MODE_PRIVATE).getBoolean(id,true);
+                client.autoSaveEnabled=autoSaveEnabled();
+                client.autoSaveMinutes=autoSaveMinutes();
                 runOnUiThread(()->{
                     if(!current(token)) {
                         if(origin!=null) origin.close();
@@ -214,6 +235,7 @@ public final class PlayerActivity extends Activity {
             s.setCacheMode(WebSettings.LOAD_NO_CACHE); s.setMediaPlaybackRequiresUserGesture(false);
             s.setUseWideViewPort(true); s.setLoadWithOverviewMode(true);
             if(saves!=null) web.addJavascriptInterface(saves,"DiffcutSaveFiles");
+            if(autoSaves!=null) web.addJavascriptInterface(autoSaves,"DiffcutAutoSave");
             client.onRendererGone(()->{
                 if(!current(token)) return;
                 dead=true;

@@ -31,8 +31,9 @@ final class GameOrigin implements Closeable, GameScript {
     final String host,origin;
     private GameClient client;
     private LinkedSaves saves;
+    private final AutoSaveStore autoSave;
 
-    GameOrigin(Context context,String id) throws IOException {
+    GameOrigin(Context context,String id,GameTree tree) throws IOException {
         // A distinct, stable origin per library entry keeps IndexedDB and localStorage separate.
         SharedPreferences prefs=context.getSharedPreferences("gecko-origins",Context.MODE_PRIVATE);
         String label=prefs.getString(id,null);
@@ -50,6 +51,7 @@ final class GameOrigin implements Closeable, GameScript {
         listener.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),prefs.getInt(id+".port",0)),32);
         prefs.edit().putInt(id+".port",listener.getLocalPort()).apply();
         origin="http://"+host+":"+listener.getLocalPort();
+        autoSave=new AutoSaveStore(context,id,tree);
     }
 
     String entry() { return origin+"/__dt/start/"+ticket; }
@@ -205,6 +207,10 @@ final class GameOrigin implements Closeable, GameScript {
             case "/__dt/save":
                 JSONArray a=new JSONArray(data);
                 reply(out,saves==null?"!":saves.access(a.getString(0),a.optString(1,""),a.optString(2,"")));
+                break;
+            case "/__dt/autosave":
+                JSONArray b=new JSONArray(data);
+                reply(out,autoSave.access(b.getString(0),b.optString(1,""),b.optString(2,"")));
                 break;
             case "/__dt/poll":
                 String command=queue.poll(2,TimeUnit.SECONDS);

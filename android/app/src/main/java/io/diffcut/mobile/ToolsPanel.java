@@ -25,6 +25,10 @@ final class ToolsPanel extends LinearLayout {
     private final List<String> allNames=new ArrayList<>();
     private final EditText mapSearch;
     private final ArrayAdapter<String> mapNames;
+    private final Spinner autoSaveSelect;
+    private final ArrayAdapter<String> autoSaveNames;
+    private final Button autoSaveLoad;
+    private final List<String> autoSaveFiles=new ArrayList<>();
 
     ToolsPanel(PlayerActivity activity,GameScript web) {
         super(new ContextThemeWrapper(activity,android.R.style.Theme_Material_Light_NoActionBar));
@@ -58,6 +62,49 @@ final class ToolsPanel extends LinearLayout {
                 status.setText(applied?"已开启点击后移动":"已关闭点击后移动，仍可用方向键或摇杆");
             });
         });
+        final CheckBox autoSave=check("启用");
+        final EditText autoSaveMinutes=input("5");
+        autoSaveMinutes.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        final EditText autoSaveLimit=input("20");
+        autoSaveLimit.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        autoSaveLimit.setHint("上限");
+        autoSave.setChecked(activity.autoSaveEnabled());
+        autoSaveMinutes.setText(String.valueOf(activity.autoSaveMinutes()));
+        autoSaveLimit.setText(String.valueOf(activity.autoSaveLimit()));
+        final boolean[] syncingAutoSave={false};
+        final Runnable applyAutoSave=()->{
+            if(syncingAutoSave[0]) return;
+            int minutes=parseMinutes(autoSaveMinutes.getText().toString());
+            int limit=parseLimit(autoSaveLimit.getText().toString());
+            if(minutes<1) { status.setText("自动存档分钟数需为 1-1440"); return; }
+            if(limit<1) { status.setText("自动存档上限需为 1-200"); return; }
+            boolean enabled=autoSave.isChecked();
+            activity.rememberAutoSave(enabled,minutes,limit);
+            run("DiffcutTools.setAutoSave("+enabled+","+minutes+")","自动存档",TOOLS,text->{
+                if(text!=null && text.startsWith("ERR")) status.setText("自动存档设置失败："+text);
+                else status.setText(enabled?"自动存档已开启，每 "+minutes+" 分钟，保留 "+limit+" 份":"自动存档已关闭");
+            });
+        };
+        autoSave.setOnCheckedChangeListener((v,on)->{ if(!syncingAutoSave[0]) applyAutoSave.run(); });
+        autoSaveMinutes.addTextChangedListener(new android.text.TextWatcher() {
+            public void afterTextChanged(android.text.Editable value) { if(!syncingAutoSave[0]) applyAutoSave.run(); }
+            public void beforeTextChanged(CharSequence value,int start,int count,int after) { }
+            public void onTextChanged(CharSequence value,int start,int before,int count) { }
+        });
+        autoSaveLimit.addTextChangedListener(new android.text.TextWatcher() {
+            public void afterTextChanged(android.text.Editable value) { if(!syncingAutoSave[0]) applyAutoSave.run(); }
+            public void beforeTextChanged(CharSequence value,int start,int count,int after) { }
+            public void onTextChanged(CharSequence value,int start,int before,int count) { }
+        });
+        body.addView(row("自动存档（间隔分钟 / 数量上限）",autoSave,autoSaveMinutes,autoSaveLimit));
+
+        autoSaveNames=new ArrayAdapter<>(getContext(),android.R.layout.simple_spinner_item,new ArrayList<>());
+        autoSaveNames.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        autoSaveSelect=new Spinner(getContext()); autoSaveSelect.setAdapter(autoSaveNames);
+        autoSaveLoad=button("载入",()->loadAutoSave());
+        body.addView(row("载入自动存档",autoSaveSelect,autoSaveLoad));
+        refreshAutoSaves();
+
         body.addView(row("地图操作 · 仅影响点击地面寻路",clickToMove));
 
         final EditText gold=input("999999");
@@ -105,6 +152,37 @@ final class ToolsPanel extends LinearLayout {
             });
         }
         run("JSON.stringify(DiffcutTools.maps())","地图",TOOLS,this::fillMaps);
+        refreshAutoSaves();
+    }
+    private void refreshAutoSaves() {
+        autoSaveFiles.clear(); autoSaveNames.clear();
+        try {
+            String text=activity.autoSaveStore()==null?"[]":activity.autoSaveStore().list();
+            org.json.JSONArray list=new org.json.JSONArray(text);
+            java.text.SimpleDateFormat format=new java.text.SimpleDateFormat("MM-dd HH:mm:ss",java.util.Locale.getDefault());
+            for(int i=0;i<list.length();i++) {
+                org.json.JSONObject item=list.getJSONObject(i);
+                String name=item.optString("name","");
+                if(name.isEmpty()) continue;
+                autoSaveFiles.add(name);
+                autoSaveNames.add(format.format(new java.util.Date(item.optLong("time",0))));
+            }
+        } catch(Exception ignored) { }
+        if(autoSaveFiles.isEmpty()) autoSaveNames.add("（暂无自动存档）");
+        autoSaveNames.notifyDataSetChanged();
+        if(autoSaveLoad!=null) autoSaveLoad.setEnabled(!autoSaveFiles.isEmpty());
+    }
+    private void loadAutoSave() {
+        int position=autoSaveSelect.getSelectedItemPosition();
+        if(autoSaveFiles.isEmpty() || position<0 || position>=autoSaveFiles.size()) {
+            status.setText("暂无自动存档");
+            return;
+        }
+        String name=autoSaveFiles.get(position);
+        run("DiffcutTools.loadAutoSave("+quote(name)+")","载入自动存档",TOOLS,text->{
+            if("ok".equals(text)) { status.setText("已载入自动存档"); reloadMaps(); }
+            else status.setText("载入自动存档失败："+text);
+        });
     }
     private void showClickToMove(boolean on,boolean enabled) {
         syncingClickToMove=true;displayedClickToMove=on;clickToMove.setChecked(on);syncingClickToMove=false;
@@ -138,6 +216,18 @@ final class ToolsPanel extends LinearLayout {
     }
     private static String quote(String value) { return org.json.JSONObject.quote(value); }
     private static String num(EditText field) { return "Number("+quote(field.getText().toString())+")"; }
+    private static int parseMinutes(String value) {
+        try {
+            int n=Integer.parseInt(value.trim());
+            return n>=1 && n<=1440?n:0;
+        } catch(Exception ignored) { return 0; }
+    }
+    private static int parseLimit(String value) {
+        try {
+            int n=Integer.parseInt(value.trim());
+            return n>=1 && n<=200?n:0;
+        } catch(Exception ignored) { return 0; }
+    }
     private void run(String code,String label) { run(code,label,"",null); }
     private void run(String code,String label,String guard) { run(code,label,guard,null); }
     private void run(String code,String label,String guard,Consumer<String> done) {

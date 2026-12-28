@@ -144,6 +144,8 @@ final class GameTree {
         return null;
     }
     private Uri document(String id) { return DocumentsContract.buildDocumentUriUsingTree(tree,id); }
+    Uri treeUri() { return tree; }
+    String folderId() { return folder; }
     static List<String> findExeFiles(Context context,Uri folderUri) throws IOException {
         ContentResolver resolver=context.getContentResolver();
         String folder=DocumentsContract.isDocumentUri(context,folderUri)
