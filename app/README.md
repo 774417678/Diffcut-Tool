@@ -1,8 +1,15 @@
-# Diffcut Tool 2.8.1 · Windows x64
+# Diffcut Tool 2.8.4 · Windows x64
 
 将工具完整解压到可写目录，运行 `Diffcut Tool.exe`。需要 .NET Framework 4.8。
 
 启动时可在后台查询 GitHub 最新正式版，不发送游戏信息。点击「发现新版」或在设置里点「安装更新」。优先使用匹配的增量包，没有时可在软件内下载完整包。确认后校验大小与 SHA-256，退出、替换程序文件并重启。没有可验证的包时才提示打开发布页。更新前关闭游戏及其他启动器，完成待处理队列。请保留 `game/`、`runtime/` 和 `diffcut-paths.json`。
+
+## 2.8.4 更新
+
+- 修复 RPG Maker MV 图块进入地图时可能报 `Cannot read properties of undefined (reading 'width')` 的问题，并保留图片差分加载。
+- 增加 MV/MZ 的 MTool 启动版导出，保留图片处理配置并检查 AV1 对 NW.js 的要求。导出窗口的四种模式及存档选项改用圆角卡片，深色模式下禁用项亦清晰可读。
+- RPG Maker 设置支持垂直滚动，音频和视频参数分别设置。新增 Godot 独立 PCK、Kirikiri 标准 XP3 的参数页。Godot 的额外媒体依赖和版本限制不变；受保护的 XP3 不做逐项提取。
+- 新装采用已验证的默认值：深色主题、RPG 图片 12 线程、Unity 14 线程、Kirikiri 8 线程、Godot 12 线程；已保存的有效设置不覆盖。RPG/Godot 有损音视频处理不自动启用。
 
 ## 主页
 

@@ -12,7 +12,7 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("2.8.1.0")]
+[assembly: AssemblyVersion("2.8.4.0")]
 public class Game {
  public string exe,name,engine,kind;
  public long OriginalBytes {get;private set;}
@@ -45,6 +45,36 @@ public class Game {
  public string QueueLabel {get{return Title+"   /   "+engine;}}
  public string Root {get{return Path.GetDirectoryName(exe);}}
  public bool Has(string x){return File.Exists(Path.Combine(Root,x));}
+ // Quick library fingerprint only. The worker validates the whole directory before extraction.
+ static bool IsGodot(string exe) {
+  var pack=Path.ChangeExtension(exe,".pck");
+  try {
+   if(!File.Exists(pack) || (File.GetAttributes(pack)&FileAttributes.ReparsePoint)!=0)return false;
+   using(var f=new BinaryReader(File.Open(pack,FileMode.Open,FileAccess.Read,FileShare.ReadWrite))) {
+    if(f.BaseStream.Length<108 || f.ReadUInt32()!=0x43504447)return false;
+    var version=f.ReadUInt32();
+    if((version!=3 && version!=4) || f.ReadUInt32()!=4)return false;
+    f.BaseStream.Position=20;
+    var flags=f.ReadUInt32();
+    var start=f.ReadUInt64();
+    var index=f.ReadUInt64();
+    return (flags==0 || flags==2) && start>=104 && start<=index && index<=(ulong)f.BaseStream.Length-4;
+   }
+  } catch(IOException){} catch(UnauthorizedAccessException){}
+  return false;
+ }
+ static bool IsKiri(string root) {
+  try {
+   if(!Directory.Exists(root))return false;
+   var sig=new byte[]{88,80,51,13,10,32,10,26,139,103,1};
+   foreach(var p in Directory.EnumerateFiles(root,"*.xp3")) {
+    if((File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)continue;
+    using(var f=new BinaryReader(File.Open(p,FileMode.Open,FileAccess.Read,FileShare.ReadWrite)))
+     if(f.ReadBytes(sig.Length).SequenceEqual(sig))return true;
+   }
+  } catch(IOException){} catch(UnauthorizedAccessException){}
+  return false;
+ }
  public static Game Read(string path,string title=null){
   var g=new Game{exe=Path.GetFullPath(path),engine="Windows",kind="原版"};var d=g.Root;g.name=title??Path.GetFileName(d);
   var data=Path.GetFileNameWithoutExtension(path)+"_Data";
@@ -58,14 +88,19 @@ public class Game {
    try { if(File.Exists(tag) && new FileInfo(tag).Length<=16)g.engine=File.ReadAllText(tag).Trim(); } catch(IOException) {} catch(UnauthorizedAccessException) {}
    if(!g.IsRgss)g.engine="RGSS";
   }
+  else if(g.Has(".diffcut-kiri/index.json")){g.engine="Kirikiri";g.kind="Kiri LZ4";}
   else if(g.Has("Game.rgss2a")||g.Has("RGSS202E.dll")||g.Has("Data/Scripts.rvdata"))g.engine="VX";
   else if(g.Has("Game.rgss3a")||g.Has("System/RGSS300.dll")||g.Has("System/RGSS301.dll")||g.Has("RGSS301.dll")||g.Has("Data/Scripts.rvdata2"))g.engine="VX Ace";
   else if(g.Has("Game.rgssad")||g.Has("mkxp.conf")||g.Has("Data/Scripts.rxdata"))g.engine="XP";
+  else if(IsKiri(d))g.engine="Kirikiri";
+  else if(IsGodot(g.exe))g.engine="Godot";
   if(g.engine=="MV"||g.engine=="MZ"){
    var core=g.engine=="MV"?"rpg_core.js":"rmmz_core.js";
    var js=g.Has("www/js/"+core)?"www/js/":"js/";
    if(g.Has(js+"cgt-index.json")&&(g.Has(js+"cgt-delta.js") || g.ExternalLoader))g.kind="Delta";
    if(g.Has(js+"cgt-webp.json"))g.kind=g.kind=="Delta"?"Delta + WebP":"WebP";
+   if(g.Has(js+"cgt-image.json") && g.kind=="原版")g.kind="PNG";
+   if(g.Has(js+"cgt-video.json"))g.kind=g.kind=="原版"?"视频":g.kind+" + 视频";
    if(g.Has(js+"cgt-audio.json"))g.kind=g.kind=="原版"?"音频":g.kind+" + 音频";
    if(g.ExternalLoader)g.kind="DCTool 裁剪版";
    if(g.Shared)g.kind=g.kind=="原版"?"公共 NW.js":g.kind+" + 公共 NW.js";
@@ -87,7 +122,7 @@ public class Game {
  public bool UsesDeltaLoader {get{return (engine=="MV" || engine=="MZ") && HasDelta && (ExternalLoader || kind.StartsWith("Delta",StringComparison.Ordinal));}}
  public bool ExperimentalDelta {get{return engine=="XP" || engine=="VX Ace";}}
  public bool IsRgss {get{return engine=="XP" || engine=="VX" || engine=="VX Ace";}}
- public bool ProcessedRpg {get{return kind=="RGSS" || ExternalLoader || kind=="Delta" || kind=="Delta + WebP" || kind=="WebP" || kind=="音频" || kind.EndsWith(" + 音频",StringComparison.Ordinal);}}
+ public bool ProcessedRpg {get{return kind=="RGSS" || kind=="PNG" || ExternalLoader || kind=="Delta" || kind=="Delta + WebP" || kind=="WebP" || kind=="视频" || kind.EndsWith(" + 视频",StringComparison.Ordinal) || kind=="音频" || kind.EndsWith(" + 音频",StringComparison.Ordinal);}}
  public bool Shared { get {return String.Equals(Path.GetFileName(exe),Marker,StringComparison.OrdinalIgnoreCase);} }
  public string RuntimeKey(){
   if(!Shared || new FileInfo(exe).Length>80 || (File.GetAttributes(exe)&FileAttributes.ReparsePoint)!=0)throw new IOException("公共运行库标识无效。");
@@ -96,16 +131,19 @@ public class Game {
   return key;
  }
  public string Route(){if(Shared)return "公共 NW.js / "+RuntimeKey();if(kind!="RVF")return Path.GetFileName(exe);if(engine=="XP"&&Has("launch.py"))return "launch.py";return "Start-RVF.cmd";}
- public Process Launch(string verifiedKey=null,int deltaWorkers=StoragePaths.DefaultDeltaWorkers,bool deltaDirect=false){
-  var p=LaunchInfo(verifiedKey,deltaWorkers,deltaDirect);
+ public bool UsesWebPCompensation {get{return engine=="MV" && (UsesDeltaLoader || (Has("www/js/cgt-webp.json") && Has("www/js/cgt-delta.js")));}}
+ public Process Launch(string verifiedKey=null,int deltaWorkers=StoragePaths.DefaultDeltaWorkers,bool deltaDirect=false,bool webpCompensation=false){
+  var p=LaunchInfo(verifiedKey,deltaWorkers,deltaDirect,webpCompensation);
   var child=Process.Start(p);if(p.RedirectStandardInput)child.StandardInput.Close();return child;
  }
- internal ProcessStartInfo LaunchInfo(string verifiedKey,int deltaWorkers,bool deltaDirect=false){
+ internal ProcessStartInfo LaunchInfo(string verifiedKey,int deltaWorkers,bool deltaDirect=false,bool webpCompensation=false){
   if(!File.Exists(exe))throw new IOException("找不到游戏程序，请重新添加。");var now=Read(exe);if(now.kind!=kind||now.engine!=engine)throw new IOException("游戏文件发生变动，请重新添加。");
   var p=new ProcessStartInfo(exe){WorkingDirectory=Root,UseShellExecute=false};
   p.EnvironmentVariables.Remove("DIFFCUT_NW_ROOT");
   p.EnvironmentVariables.Remove("DIFFCUT_RPG_HOME");
   p.EnvironmentVariables.Remove("DCTOOL_DELTA_DIRECT");
+  p.EnvironmentVariables.Remove("DCTOOL_WEBP_COMPENSATION");
+  if(webpCompensation && UsesWebPCompensation)p.EnvironmentVariables["DCTOOL_WEBP_COMPENSATION"]="1";
   p.EnvironmentVariables.Remove("DCTOOL_PNG_HOME");
   p.EnvironmentVariables.Remove("DCTOOL_PNG_NATIVE");
   if(UsesDeltaLoader){
@@ -400,7 +438,7 @@ public partial class Library : Form {
         bool canUnity=job!=null && job.engine=="Unity" && PlanFor(job).Engine;
         unityDiff.Visible=job!=null && job.engine=="Unity" && (job.kind=="原版" || job.kind=="UnityFS");
         codec.Visible=canUnity;preview.Visible=canUnity && !unityDiff.Checked;
-        rpg.Visible=share.Visible=job!=null && job.engine!="Unity" && !job.IsRgss && PlanFor(job).Engine;
+        rpg.Visible=share.Visible=job!=null && job.engine!="Unity" && !job.IsRgss && job.engine!="Kirikiri" && PlanFor(job).Engine;
         share.Enabled=rpg.Enabled=codec.Enabled=preview.Enabled=unityDiff.Enabled=!busy;
         ShowGameSize(g);
         Invalidate();
@@ -413,12 +451,110 @@ public partial class Library : Form {
         using (var picker = new FolderBrowserDialog { Description = "选择游戏根目录", ShowNewFolderButton = false })
             return picker.ShowDialog(this)==DialogResult.OK?picker.SelectedPath:null;
     }
+    async Task ExportGodotMedia(string path,StoragePaths profile,bool audio,bool video) {
+        using(var picker=new FolderBrowserDialog {Description="选择 Godot 压缩副本的输出目录",ShowNewFolderButton=true}) {
+            if(picker.ShowDialog(this)!=DialogResult.OK)return;
+            var folder=Path.GetFullPath(picker.SelectedPath);
+            if(Linked(folder) || ContainsPath(Base.TrimEnd(Path.DirectorySeparatorChar),folder) || ContainsPath(GameFolder,folder) || ContainsPath(RuntimeFolder,folder) || ContainsPath(Path.GetDirectoryName(path),folder))
+                throw new IOException("请选择游戏、工具和库目录之外的普通目录。");
+            var dest=Path.Combine(folder,Path.GetFileNameWithoutExtension(path)+(audio?(video?"-Media":"-Opus"):profile.godotVideo=="av1"?"-AV1":"-Theora.pck"));
+            var cfg=new Dictionary<string,object> {{"action",audio?(video?"compress-configured-media":"compress-configured-audio"):"compress-configured-video"},{"path",path},{"dest",dest},{"progress",true}};
+            if(video)cfg["all_ogv"]=true;
+            ApplyGodotSettings(cfg,profile);
+            string phase="";int shown=0;int count=0;long saved=0;
+            Append((audio?(video?"Godot 音视频压缩 · ":"Godot 配音压缩 · "):"Godot 视频压缩 · ")+Path.GetFileName(path));
+            await RunWorker("rpg/godot_pck.py",cfg,line=>{
+                if(!line.StartsWith("{")){Append(line);return;}
+                var result=Json.Deserialize<Dictionary<string,object>>(line);
+                if(!result.ContainsKey("event")) {
+                    count=Convert.ToInt32(result["count"]);
+                    if(result.ContainsKey("voices"))Append("Godot · 采用配音 "+result["voices"]+" 段，跳过 "+result["skipped_voices"]+" 段，采用视频 "+result["videos"]+" 段。");
+                    if(result.ContainsKey("saved"))saved=Convert.ToInt64(result["saved"]);
+                    else if(result.ContainsKey("before") && result.ContainsKey("after"))saved=Convert.ToInt64(result["before"])-Convert.ToInt64(result["after"]);
+                    return;
+                }
+                var now=Convert.ToString(result["phase"]);
+                if(phase!=now){phase=now;shown=0;}
+                int done=Convert.ToInt32(result["completed"]), total=Convert.ToInt32(result["total"]);
+                int percent=100*done/Math.Max(1,total);
+                if(percent>=shown+5 || done==total){shown=percent;Append("Godot · "+(phase=="verify"?"复核":phase=="opus"?"配音":"视频")+" · "+done+" / "+total);}
+            });
+            if(count==0)Append("没有符合压缩条件的媒体，未生成新包。");
+            else Append("Godot 已回封 "+count+" 段 · PCK 节省 "+(saved/1048576.0).ToString("N2")+" MiB · "+dest);
+        }
+    }
+    async Task ExtractArchive(string full,bool godot) {
+        var script=godot?"rpg/godot_pck.py":"rpg/kirikiri.py";
+        if(busy || launching!=0)throw new IOException("请先等待当前任务完成。");
+        if(Linked(full))throw new IOException("不能读取链接文件。");
+        busy=true;ShowSelection();
+        try {
+            string result=null;
+            await RunWorker(script,new {action="probe",path=full},line=>result=line);
+            var info=Json.Deserialize<Dictionary<string,object>>(result);
+            string title=Path.GetFileName(full)+" · "+info["files"]+" 项";
+            if(!"standard".Equals(info["status"])) {
+                Append(title+" · 受保护或非标准包，不提取。拖入游戏 EXE 可整包无损裁剪。");return;
+            }
+            bool videosOnly=false;
+            if(godot) {
+                title+=" · PCK v"+info["version"]+" · 视频 "+info["videos"]+" 段";
+                Append(title+" · 视频占 "+(Convert.ToInt64(info["video_bytes"])/1048576.0).ToString("N1")+" MiB");
+                var profile=storage;
+                bool hasVideo=Convert.ToInt32(info["videos"])>0;
+                bool audio=profile.godotAudioEnabled && Convert.ToString(info["godot"]).StartsWith("4.7.") && Convert.ToInt32(info["version"])==4;
+                bool video=hasVideo && profile.godotVideo!="keep";
+                if(profile.godotAudioEnabled && !audio)Append("Godot 配音压缩仅支持 4.7 独立 PCK v4，当前音频保持原样。");
+                if(audio || video) {
+                    var mode=video?(profile.godotVideo=="av1"?"AV1 视频":"Theora 视频"):"";
+                    if(audio)mode+=(video?" + ":"")+"Opus 配音";
+                    string target=audio || profile.godotVideo=="av1"?"新游戏目录":"新 PCK";
+                    var task=MessageBox.Show(this,"按当前设置进行有损压缩？\r\n"+mode+"  ·  "+target+"\r\n选择“否”进入解包选项。",
+                        "Godot · 选择操作",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2);
+                    if(task==DialogResult.Cancel)return;
+                    if(task==DialogResult.Yes){await ExportGodotMedia(full,profile,audio,video);return;}
+                }
+                if(hasVideo) {
+                    var choice=MessageBox.Show(this,title+"\r\n仅提取视频？选择“否”解出全部原始资源。不会转码或修改原包。",
+                        "Godot 解包",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question);
+                    if(choice==DialogResult.Cancel)return;
+                    videosOnly=choice==DialogResult.Yes;
+                }
+            }
+            using(var picker=new FolderBrowserDialog {Description=title+"，选择解包到哪个目录下（自动新建子目录）"}) {
+                if(picker.ShowDialog(this)!=DialogResult.OK)return;
+                string parent=Path.GetFullPath(picker.SelectedPath);
+                if(Linked(parent) || ContainsPath(Base.TrimEnd(Path.DirectorySeparatorChar),parent) || ContainsPath(GameFolder,parent) || ContainsPath(RuntimeFolder,parent) || ContainsPath(Path.GetDirectoryName(full),parent))
+                    throw new IOException("请选择游戏、工具和库目录之外的普通目录。");
+                string dest=Path.Combine(parent,Path.GetFileName(full)+(videosOnly?"-videos":"-unpacked"));
+                Append("解包并校验："+title);
+                if(godot) {
+                    int shown=0;
+                    await RunWorker(script,new {action=videosOnly?"stage-videos":"extract",path=full,dest,progress=true},line=>{
+                        if(!line.StartsWith("{"))return;
+                        var tick=Json.Deserialize<Dictionary<string,object>>(line);
+                        if(!tick.ContainsKey("event"))return;
+                        var percent=(int)(100.0*Convert.ToInt64(tick["completed_bytes"])/Math.Max(1L,Convert.ToInt64(tick["total_bytes"])));
+                        if(percent>=shown+5 || tick["completed"].Equals(tick["total"])) {
+                            Append("Godot · "+percent+"% · "+tick["completed"]+" / "+tick["total"]);
+                            shown=percent;
+                        }
+                    });
+                } else await RunWorker(script,new {action="extract",path=full,dest},null);
+                Append("解包完成："+dest);
+            }
+        } finally {busy=false;ShowSelection();}
+    }
     async void EnqueuePaths(IEnumerable<string> paths) {
         if(paths==null)return;
         foreach (var path in paths) {
             try {
                 var full=Path.GetFullPath(path);
                 if(ContainsPath(full,GameFolder))throw new IOException("请选择具体的游戏文件夹。");
+                bool godot=Paths.Equals(Path.GetExtension(full),".pck");
+                if(File.Exists(full) && (godot || Paths.Equals(Path.GetExtension(full),".xp3"))) {
+                    await ExtractArchive(full,godot);continue;
+                }
                 var found=await Task.Run(()=>FindEntries(full));
                 if(IsDisposed)return;
                 AddEntries(full,found,null);
@@ -552,6 +688,10 @@ public partial class Library : Form {
         try {
             if (!InsideLibrary(g.Root) || Linked(g.exe))
                 throw new IOException("游戏必须位于当前游戏库。");
+            if (g.kind=="Kiri LZ4") {
+                await RunPython("rpg/kirikiri.py",new {action="launch",root=g.Root,exe=Path.GetFileName(g.exe)});
+                return;
+            }
             if (g.kind=="RGSS") {
                 await RunPython("rpg/delta.py",new {action="rgss-launch",root=g.Root,exe=Path.GetFileName(g.exe)});
                 return;
@@ -562,7 +702,7 @@ public partial class Library : Form {
                 Append("校验公共运行库  " + key);
                 await RunPython("rpg/nw_runtime.py", new { root=g.Root, key });
             }
-            using (var p = g.Launch(key,storage.deltaWorkers,storage.deltaDirect)) {
+            using (var p = g.Launch(key,storage.deltaWorkers,storage.deltaDirect,storage.webpCompensation)) {
                 Append("已创建进程 " + g.name + "  PID " + p.Id);
                 if (g.engine == "MV" || g.engine == "MZ") {
                     bool low = NwDiagnostics.IsLowIntegrity(p);
@@ -602,7 +742,7 @@ public partial class Library : Form {
         if(Directory.Exists(stage))throw new IOException("临时目录已存在，请重试。");
         Directory.CreateDirectory(stage);
         var cacheStage=Path.Combine(RuntimeFolder,Path.GetFileName(stage));
-        bool creatingRuntime=raw ? ImportDelta(g) : batch.Shared && g.engine!="Unity";
+        bool creatingRuntime=raw ? ImportDelta(g) : batch.Shared && g.engine!="Unity" && g.engine!="Kirikiri";
         if(creatingRuntime) {
             try {
                 if(Linked(RuntimeFolder) || Directory.Exists(cacheStage))throw new IOException("公共库暂存路径不可用。");
@@ -624,7 +764,7 @@ public partial class Library : Form {
         string originalName = Path.GetFileName(g.Root);
         long before = !raw && !dry ? await Task.Run(()=>CompressionRatio.TryMeasure(g.Root,token),token) : 0;
         if (originalName.StartsWith(".dt-", StringComparison.OrdinalIgnoreCase)) throw new IOException("目录名使用了工具保留前缀 .dt-。");
-        string suffix = raw ? "" : unity ? "-"+batch.UnityLabel : g.IsRgss ? "-RGSS" : "-Delta";
+        string suffix = raw ? "" : unity ? "-"+batch.UnityLabel : g.engine=="Kirikiri" ? "-Kiri" : g.IsRgss ? "-RGSS" : "-Delta";
         if(!raw && unity && g.UnityPacked)
             originalName=Game.WithoutPackSuffix(originalName);
         var output = Path.Combine(stage,"out");
@@ -635,10 +775,14 @@ public partial class Library : Form {
                 if (ImportDelta(g))
                     await RunPython("rpg/delta.py",new { action="import-delta", root=output, engine=g.engine, entry=Path.GetFileName(g.exe) },token,stage);
             }
+            else if(g.engine=="Kirikiri") {
+                Append("Kirikiri · "+(batch.KiriLevel>0?"LZ4 HC "+batch.KiriLevel:"LZ4")+" · "+batch.KiriWorkers+" 路 · 图片差分"+(batch.KiriDelta?"开":"关")+" · 外置 PIMG "+(batch.KiriPimg?"压缩":"保留"));
+                await RunPython("rpg/kirikiri.py",new {action="build",root=g.Root,dest=output,exe=Path.GetFileName(g.exe),workers=batch.KiriWorkers,level=batch.KiriLevel,delta=batch.KiriDelta,pimg=batch.KiriPimg},token,stage);
+            }
             else {
                 object input = unity ? (object)new { action=batch.Repack?"unity-repack":diff?"unity-diff":null, library_layout=batch.Repack?g.kind=="Unity Delta":diff, unity_diff=diff, root=g.Root, exe=Path.GetFileName(g.exe), dest=output, lzma=option%2==1, crunch=!diff && option>1 && (batch.Repack || g.kind=="原版"), with_bundles=batch.WithBundles, preview=dry, quality=batch.Quality, threads=batch.Threads }
                     : new { root=g.Root, engine=g.engine, dest=output, rgssDelta=batch.RgssDelta, shared=batch.Shared, exe=Path.GetFileName(g.exe), level=batch.Level, workers=batch.Workers,
-                            webp=batch.WebP, webp_method=batch.WebPMethod, webp_quality=batch.WebPQuality, audio=batch.Audio };
+                            delta_mode=batch.DeltaMode, image_format=batch.ImageFormat, image_reencode=batch.ImageReencode, webp_method=batch.WebPMethod, webp_quality=batch.WebPQuality, audio=batch.Audio, video=batch.Video, video_preset=batch.Video==null?null:batch.VideoPreset, video_crf=batch.Video==null?(int?)null:batch.VideoCrf };
                 await RunPython(unity ? "unity.py" : "rpg/delta.py", input,token,stage);
             }
             token.ThrowIfCancellationRequested();
@@ -663,7 +807,7 @@ public partial class Library : Form {
                 if (!Paths.Equals(LibraryEntry(output), marker) || Game.Read(marker).engine != g.engine || File.Exists(exe))
                     throw new IOException("无法验证公共运行库入口。");
             } else {
-                if (!File.Exists(exe) || (!raw && (unity ? Game.Read(exe).kind!=(diff?"Unity Delta":"UnityFS") : !Game.Read(exe).ProcessedRpg)))
+                if (!File.Exists(exe) || (!raw && (unity ? Game.Read(exe).kind!=(diff?"Unity Delta":"UnityFS") : g.engine=="Kirikiri" ? Game.Read(exe).kind!="Kiri LZ4" : !Game.Read(exe).ProcessedRpg)))
                     throw new IOException("无法验证成品启动程序。");
                 var manifest = Path.Combine(output, ".diffcut-entry");
                 if (!Paths.Equals(LibraryEntry(output), exe) || !Paths.Equals(EntryPoint(output), exe))
@@ -693,6 +837,11 @@ public partial class Library : Form {
                 }
                 catch(IOException ex) { Append("未记录压缩率："+ex.Message); }
                 catch(UnauthorizedAccessException ex) { Append("未记录压缩率："+ex.Message); }
+            }
+            if(!raw && g.engine=="Kirikiri" && originalName.Any(c=>c>127) && Directory.GetFiles(g.Root,"*.exe").Length>1) {
+                var ascii=Directory.GetFiles(g.Root,"*.exe").Where(path=>!Linked(path) && File.Exists(path+".sig"))
+                    .Select(Path.GetFileNameWithoutExtension).Where(stem=>stem.All(c=>c<128)).ToArray();
+                if(ascii.Length==1)originalName=ascii[0];
             }
             var final = FreeDestination(originalName + suffix);
             token.ThrowIfCancellationRequested();
@@ -784,7 +933,7 @@ public partial class Library : Form {
         var targets=all ? queue : new List<Game> { jobs.SelectedItem as Game };
         if (!raw && !dry && !unityDiff.Checked && codec.SelectedIndex > 1 && targets.Any(g=>g!=null && g.kind=="原版" && g.engine=="Unity")
             && MessageBox.Show(this, "Crunch 会有损重编码 Unity 纹理。继续？", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return;
-        if (!raw && !dry && targets.Any(g=>g!=null && PlanFor(g).Engine && !g.IsRgss && g.engine!="Unity")) {
+        if (!raw && !dry && targets.Any(g=>g!=null && PlanFor(g).Engine && !g.IsRgss && g.engine!="Kirikiri" && g.engine!="Unity")) {
             var warning=RpgCompressionWarning();
             if (MessageBox.Show(this,DistributionWarning+"\r\n\r\n"+warning+"原游戏不变。继续处理？",
                 Text,MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK) return;
@@ -792,14 +941,84 @@ public partial class Library : Form {
         await ProcessQueue(raw, all, dry);
     }
     string RpgCompressionWarning() {
-        var warning=(storage.webp==2 ? "图片：有损 WebP（质量 "+storage.webpQuality+"）。\r\n" : "")
-            +(storage.audioEnabled ? "音频：Vorbis Q"+storage.audioQuality+(storage.audioQuality<=3 ? "，将尝试重编码中等码率音乐，可能听出音质下降。\r\n" : "，按源码率筛选。\r\n") : "");
+        var warning=(storage.imageFormat=="webp-lossy" || storage.imageFormat=="png-lossy" ? "图片：有损 "+(storage.imageFormat=="png-lossy"?"PNG":"WebP")+"（质量 "+storage.webpQuality+"）。\r\n" : "")
+            +(storage.audioEnabled ? "音频："+storage.AudioLabel+(storage.audioCodec=="opus" ? "，循环音频保留。\r\n" : storage.audioQuality<=3 ? "，将尝试重编码中等码率音乐，可能听出音质下降。\r\n" : "，按源码率筛选。\r\n") : "");
+        if(storage.videoEnabled)warning+="视频："+storage.VideoLabel+"，音轨原样复制。\r\n";
         if(warning.Length>0)warning+="有损处理不可逆，完全还原也无法恢复原始画质或音质。\r\n";
         return warning;
+    }
+    // Use the portable profile only for an explicit request. Old CLI calls keep their defaults.
+    internal static void ApplyGodotSettings(Dictionary<string,object> cfg,StoragePaths profile=null) {
+        var action=(string)cfg["action"];
+        object use;
+        bool selected=cfg.TryGetValue("use_settings",out use);
+        if(selected) {
+            if(!(use is bool) || action!="compress-webp")throw new ArgumentException("use_settings 仅用于 compress-webp");
+            cfg.Remove("use_settings");
+        }
+        bool both=action=="compress-configured-media";
+        if(!both && action!="compress-configured-video" && action!="compress-configured-audio" && (!selected || !(bool)use))return;
+        var settings=profile??StoragePaths.Load();
+        if(!cfg.ContainsKey("workers"))cfg["workers"]=settings.godotWorkers;
+        if(both || action=="compress-configured-audio") {
+            if(!settings.godotAudioEnabled)throw new ArgumentException("Godot 音频压缩已关闭。");
+            cfg["action"]="compress-voice";
+            if(!cfg.ContainsKey("opus_rate"))cfg["opus_rate"]=settings.godotCustomRate?settings.godotOpusRate:32;
+            if(!both)return;
+        }
+        if(action=="compress-webp") {
+            if(!settings.godotWebpEnabled)throw new ArgumentException("Godot WebP 压缩已关闭。");
+            if(!cfg.ContainsKey("webp_method"))cfg["webp_method"]=settings.godotWebpMethod;
+            if(!cfg.ContainsKey("webp_quality"))cfg["webp_quality"]=settings.godotWebpQuality;
+            return;
+        }
+        if(settings.godotVideo=="keep")throw new ArgumentException("Godot 设置为保留原视频，请先启用视频压缩。");
+        if(both)cfg["video_mode"]=settings.godotVideo;
+        if(settings.godotVideo=="av1") {
+            cfg["action"]=both?"compress-media":"compress-av1";
+            if(!cfg.ContainsKey("av1_preset"))cfg["av1_preset"]=settings.godotCustomPreset?settings.godotAv1Preset:8;
+            if(!cfg.ContainsKey("av1_crf"))cfg["av1_crf"]=settings.godotCustomCrf?settings.godotAv1Crf:35;
+        } else {
+            cfg["action"]=both?"compress-media":"compress-videos";
+            if(!cfg.ContainsKey("theora_mode"))cfg["theora_mode"]=settings.godotVideo;
+            if(!cfg.ContainsKey("quality"))cfg["quality"]=settings.godotCustomQuality?settings.godotTheoraQuality:6;
+        }
     }
     [STAThread] static int Main(string[] args) {
         AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling",false);
         AppContext.SetSwitch("Switch.System.IO.BlockLongPaths",false);
+        if(args.Length==1 && (args[0]=="--kiri" || args[0]=="--godot")) {
+            bool godot=args[0]=="--godot";
+            // Automation entry point: UTF-8 JSON via stdin, no Unicode paths in command lines.
+            using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false))) {
+                output.AutoFlush=true;
+                try {
+                    var input=new StreamReader(Console.OpenStandardInput(),Encoding.UTF8).ReadLine();
+                    var cfg=Json.Deserialize<Dictionary<string,object>>(input);
+                    var action=cfg["action"] as string;
+                    if(action=="detect") {
+                        var game=ResolveDirectGame((string)cfg["root"],(string)cfg["exe"]);
+                        output.WriteLine(Json.Serialize(new {game.engine,game.kind}));return 0;
+                    }
+                    var allowed=godot ? new[]{"probe","list","videos","verify","extract","stage-videos","compress-videos","compress-av1","compress-webp","compress-configured-video","compress-configured-audio","compress-configured-media"}
+                                      : new[]{"build","list","extract","export","probe"};
+                    if(!allowed.Contains(action))throw new ArgumentException("未知操作");
+                    if(godot)ApplyGodotSettings(cfg);
+                    else if(action=="build" && cfg.ContainsKey("use_settings")) {
+                        if(!(cfg["use_settings"] is bool))throw new ArgumentException("use_settings 须为布尔值");
+                        if((bool)cfg["use_settings"]) {
+                            var k=StoragePaths.Load();
+                            if(!cfg.ContainsKey("workers"))cfg["workers"]=k.kiriWorkers;
+                            if(!cfg.ContainsKey("level"))cfg["level"]=k.kiriHigh?k.kiriLevel:0;
+                            if(!cfg.ContainsKey("delta"))cfg["delta"]=k.kiriDelta;
+                            if(!cfg.ContainsKey("pimg"))cfg["pimg"]=k.kiriPimg;
+                        }
+                        cfg.Remove("use_settings");
+                    }
+                    RunWorker(godot?"rpg/godot_pck.py":"rpg/kirikiri.py",cfg,output.WriteLine).GetAwaiter().GetResult();return 0;
+                } catch(Exception ex){output.WriteLine(Json.Serialize(new {ok=false,error=ex.Message}));return 1;}
+            }
+        }
         if(args.Length!=0) {
             try { return LaunchFromCommandLine(args); }
             catch(Exception ex) {

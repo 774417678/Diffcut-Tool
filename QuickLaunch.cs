@@ -25,6 +25,10 @@ public partial class Library {
         var game=ResolveDirectGame(directory??Environment.CurrentDirectory,entry);
         bool rpg=game.engine=="MV" || game.engine=="MZ";
         if(dictionary!=null && (!rpg || game.kind=="RVF"))throw new IOException("译表参数仅支持普通 RPG Maker MV/MZ 启动方式。");
+        if(game.kind=="Kiri LZ4") {
+            RunWorker("rpg/kirikiri.py",new {action="launch",root=game.Root,exe=Path.GetFileName(game.exe)},null).GetAwaiter().GetResult();
+            return 0;
+        }
         if(game.kind=="RGSS") {
             RunWorker("rpg/delta.py",new {action="rgss-launch",root=game.Root,exe=Path.GetFileName(game.exe)},null).GetAwaiter().GetResult();
             return 0;
@@ -39,8 +43,8 @@ public partial class Library {
             string source=Path.GetFullPath(Path.IsPathRooted(dictionary)?dictionary:Path.Combine(game.Root,dictionary));
             RunWorker("rpg/translation.py",new { root=game.Root,engine=game.engine,action="import",source },null).GetAwaiter().GetResult();
         }
-        var settings=game.UsesDeltaLoader?StoragePaths.Load():new StoragePaths();
-        using(var child=game.Launch(key,settings.deltaWorkers,settings.deltaDirect)) {
+        var settings=(game.UsesDeltaLoader || game.UsesWebPCompensation)?StoragePaths.Load():new StoragePaths();
+        using(var child=game.Launch(key,settings.deltaWorkers,settings.deltaDirect,settings.webpCompensation)) {
             if(game.kind=="RVF" || game.kind=="Unity Delta") { child.WaitForExit(); return child.ExitCode; }
         }
         return 0;

@@ -24,6 +24,11 @@ native_compress = getattr(_dll,'compress_body_v1',None) if os.getenv('DCTOOL_COM
 if native_diff:
     native_diff.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
                             ctypes.c_void_p, ctypes.c_int]
+native_planar=getattr(_dll,'planar_body_v1',None)
+native_tiled=getattr(_dll,'tiled_body_v1',None)
+if native_diff:
+    for fn in (native_planar,native_tiled):
+        if fn:fn.argtypes=native_diff.argtypes
 if native_features:
     native_features.argtypes = [ctypes.c_void_p,ctypes.c_int,ctypes.c_int,ctypes.POINTER(ctypes.c_uint64),
                                 ctypes.c_void_p,ctypes.c_int]
@@ -112,32 +117,64 @@ class CandidateIndex:
             self.buckets[key].append(index)
 
 
-def encode(a,b,w,h,level=3,*,max_size=None,base_digest=None):
+def encode(a,b,w,h,level=3,*,max_size=None,base_digest=None,strategy=0):
+    if type(strategy) is not int or strategy not in (0,1,2):
+        raise ValueError("Invalid delta strategy")
     size=codec._size(w,h)
     if len(a)!=size or len(b)!=size:raise ValueError('Incorrect pixel length')
     if max_size is not None and max_size<codec._HEADER.size:return None
     if a==b:
         digest=base_digest or codec._digest(a)
         return codec._HEADER.pack(codec._MAGIC,1,codec._SAME,32,w,h,size,0,0,digest,digest)
-    if native_diff and isinstance(a,bytes) and isinstance(b,(bytes,bytearray)):
-        tiles=((w+31)//32)*((h+31)//32)
-        buffer=np.empty(size+4*(tiles+1),dtype=np.uint8)
-        used=native_diff(a,_pointer(b),w,h,buffer.ctypes.data,len(buffer))
-        if not 0<=used<=len(buffer):raise ValueError('Invalid native delta length')
-        mode=int(used>0)
-        body=buffer[:used or size]
-    else:
-        mode,body=_numpy_body(a,b,w,h)
-    data=_compress(body,level)
-    if max_size is not None and codec._HEADER.size+len(data)>max_size:return None
-    return codec._HEADER.pack(codec._MAGIC,1,mode,32,w,h,size,memoryview(body).nbytes,len(data),base_digest or codec._digest(a),codec._digest(b))+data
+    budget = None if max_size is None else max_size-codec._HEADER.size
+    best = None
+    # 0: legacy, 1: planar first with legacy fallback, 2: compare all three streams.
+    for mode,body in _bodies(a,b,w,h,strategy):
+        data=_compress(body,level)
+        if (budget is None or len(data)<=budget) and (best is None or len(data)<len(best[2])):
+            best=(mode,memoryview(body).nbytes,data)
+            if strategy!=2:break
+        del body,data
+    if best is None:return None
+    mode,length,data=best
+    return codec._HEADER.pack(codec._MAGIC,1,mode,32,w,h,size,length,len(data),base_digest or codec._digest(a),codec._digest(b))+data
 
-def _numpy_body(a,b,w,h):
+
+def _bodies(a,b,w,h,strategy):
+    size=w*h*4
+    tiles=((w+31)//32)*((h+31)//32)
+    native = native_diff and isinstance(a,bytes) and isinstance(b,(bytes,bytearray))
+    if strategy:
+        if native and native_planar:
+            buf=np.empty(size+(w*h+7)//8,np.uint8)
+            n=native_planar(a,_pointer(b),w,h,buf.ctypes.data,len(buf))
+            if not (w*h+7)//8<n<=len(buf):raise ValueError('Invalid planar length')
+            yield codec._PLANAR,buf[:n]
+            del buf
+        else:
+            mask=np.frombuffer(a,'<u4')!=np.frombuffer(b,'<u4')
+            colors=np.frombuffer(b,np.uint8).reshape(-1,4)[mask]
+            yield codec._PLANAR,np.concatenate((np.packbits(mask,bitorder='little'),colors.T.ravel()))
+            del mask,colors
+    fn=native_tiled if strategy==2 else native_diff
+    if native and fn:
+        buf=np.empty(size+4*(tiles+1),np.uint8)
+        n=fn(a,_pointer(b),w,h,buf.ctypes.data,len(buf))
+        if not 0<=n<=len(buf):raise ValueError('Invalid native delta length')
+        yield int(n>0),buf[:n or size]
+        del buf
+    else:
+        yield _numpy_body(a,b,w,h,force_tiles=strategy==2)
+    if strategy==2:
+        yield codec._FULL,np.frombuffer(a,'<u4')^np.frombuffer(b,'<u4')
+
+
+def _numpy_body(a,b,w,h,force_tiles=False):
     x=np.bitwise_xor(np.frombuffer(a,'<u4'),np.frombuffer(b,'<u4')).reshape(h,w)
     # Collapse 32x32 tiles in C, including partial edge tiles.
     tiles=np.bitwise_or.reduceat(np.bitwise_or.reduceat(x,np.arange(0,w,32),axis=1),np.arange(0,h,32),axis=0)
     changed=np.flatnonzero(tiles)
-    if len(changed)*3 < tiles.size:
+    if force_tiles or len(changed)*3 < tiles.size:
         parts=[codec._U32.pack(len(changed))]
         for idx in changed.tolist():
             y,col=divmod(idx,tiles.shape[1]); y*=32;col*=32

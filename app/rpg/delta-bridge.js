@@ -33,7 +33,7 @@ function decodeWithCodec(base, p, w, h, mark, codec) {
     mark=mark || timer(null);var start=mark();
     dimensions(w,h);
     var size=w*h*4, columns=Math.ceil(w/32), tiles=columns*Math.ceil(h/32);
-    check(base.length===size && p.length>=108 && p.length<=MAX+1310720+112, 'invalid lengths');
+    check(base.length===size && p.length>=108 && p.length<=MAX+MAX/32+1048576+108, 'invalid lengths');
     check(p.toString('latin1',0,8)==='CGTDELTA' && p[8]===1 && p.readUInt16LE(10)===32, 'invalid header');
     function len(i) { check(!p.readUInt32LE(i+4),'oversized length'); return p.readUInt32LE(i); }
     var mode=p[9], body=len(28), packed=len(36);
@@ -43,7 +43,8 @@ function decodeWithCodec(base, p, w, h, mark, codec) {
         check(!body && !packed && p.slice(44,76).equals(p.slice(76,108)), 'invalid identical image');
         return B.from(base);
     }
-    check(packed && ((mode===0 && body===size) || (mode===1 && body>4 && body<=size+4*tiles+4)), 'bad mode/body');
+    var masks=Math.ceil(size/32);
+    check(packed && ((mode===3 && body>masks && body<=size+masks && !((body-masks)%4)) || (mode===0 && body===size) || (mode===1 && body>4 && body<=size+4*tiles+4)), 'bad mode/body');
     var stream=zlib.inflateSync(p.slice(108), {maxOutputLength:body,info:true});
     var raw=stream.engine ? stream.buffer : stream;
     check(raw.length===body && (!stream.engine || stream.engine.bytesWritten===undefined || stream.engine.bytesWritten===packed), 'invalid compressed stream');
@@ -51,6 +52,18 @@ function decodeWithCodec(base, p, w, h, mark, codec) {
     var result=B.from(base), i, cursor=0;
     if (mode===0) {
         for (i=0;i<size;i++) result[i]^=raw[i];
+    } else if (mode===3) {
+        var length=(body-masks)/4, a=masks+length, b=a+length, c=b+length;
+        // Skip zero bytes, then consume set bits in ascending pixel order.
+        for (i=0;i<masks;i++) {
+            for(var bits=raw[i];bits;bits&=bits-1) {
+                var pos=i*32+4*(31-Math.clz32(bits & -bits));
+                if(pos>=size || cursor>=length)throw new Error('CGT: invalid planar mask');
+                result[pos]=raw[masks+cursor];result[pos+1]=raw[a+cursor];
+                result[pos+2]=raw[b+cursor];result[pos+3]=raw[c+cursor];cursor++;
+            }
+        }
+        check(cursor===length,'invalid planar count');
     } else {
         var count=raw.readUInt32LE(0), prev=-1;
         check(count>0 && count<=tiles,'invalid tile count');cursor=4;
@@ -105,8 +118,186 @@ function unpackBase(PNG,r,b,codec,expected,counts){
     var im=PNG.sync.read(b);check(im.width===r.width && im.height===r.height,'PNG size');
     verifiedBases.set(im.data,hash(im.data,codec));return im.data;
 }
+// Atlas files are ordinary RGBA PNGs. Bitmap consumers use browser decoding;
+// byte consumers still receive a reconstructed PNG, with exact hidden RGB.
+function expectedBase(r,delta){
+    return r.atlas ? B.from(r.atlas.baseRaw,'hex') : delta.subarray(44,76);
+}
+function atlasCheck(r,data){
+    var a=r.atlas,w=a.size[0],h=a.size[1],left=r.width*r.height;
+    dimensions(w,h);
+    check(Array.isArray(a.rects) && a.rects.length>0 && a.rects.length<=256,'atlas count');
+    a.rects.forEach(function(t){
+        check(Array.isArray(t)&&t.length===6&&t.every(function(n){return Number.isInteger(n)&&n>=0&&n<=65536;}),'atlas row');
+        var x=t[0],y=t[1],dx=t[2],dy=t[3],u=t[4],v=t[5];
+        left-=dx*dy;
+        check(dx&&dy&&left>=0&&x+dx<=r.width&&y+dy<=r.height&&u+dx<=w&&v+dy<=h,'atlas bounds');
+    });
+    if(/^webp(-lossy)?$/.test(a.format||'')){
+        check(data.length>=20 && data.length<=80*1024*1024 && data.toString('ascii',0,4)==='RIFF' &&
+            data.toString('ascii',8,12)==='WEBP' && data.readUInt32LE(4)+8===data.length,'atlas WebP');
+    }else check(data.length>=33 && data.length<=80*1024*1024 &&
+        data.slice(0,8).equals(B.from('89504e470d0a1a0a','hex')) && data.readUInt32BE(16)===w &&
+        data.readUInt32BE(20)===h && data[24]===8 && data[25]===6,'atlas dimensions');
+    check(crypto.createHash('sha256').update(JSON.stringify(a.rects)).update(data).digest('hex')===a.signature,'atlas integrity');
+}
+function atlasRestore(PNG,r,base,data,codec){
+    atlasCheck(r,data);
+    var a=r.atlas, d, out=B.from(base);
+    if(/^webp(-lossy)?$/.test(a.format||'')){
+        check(codec && codec.decodeWebP,'missing WebP decoder');
+        d={width:a.size[0],height:a.size[1],data:codec.decodeWebP(data,a.size[0],a.size[1])};
+    }else d=PNG.sync.read(data);
+    check(hash(base).toString('hex')===a.baseRaw && d.width===a.size[0] && d.height===a.size[1],'atlas base');
+    a.rects.forEach(function(t){
+        for(var j=0;j<t[3];j++){
+            var offset=((t[5]+j)*d.width+t[4])*4;
+            d.data.copy(out,((t[1]+j)*r.width+t[0])*4,offset,offset+t[2]*4);
+        }
+    });
+    check(hash(out).toString('hex')===a.target,'atlas target');
+    return out;
+}
+function browserImage(win,parts,w,h,type){
+    return new Promise(function(resolve,reject){
+        var image=new win.Image(), url=win.URL.createObjectURL(new win.Blob(parts,{type:type||'image/png'}));
+        function end(ok){
+            image.onload=image.onerror=null;win.URL.revokeObjectURL(url);
+            if(ok && (!w || (image.naturalWidth===w && image.naturalHeight===h)))resolve(image);
+            else reject(new Error('CGT: atlas browser decode'));
+        }
+        image.onload=function(){end(true);};image.onerror=function(){end(false);};
+        image.src=url;
+    });
+}
+// Runtime WebP compensation. No changes to stored image bytes.
+var alphaPipelines=new WeakMap();
+function straightReader(win){
+    var gl=win.document.createElement('canvas').getContext('webgl',{premultipliedAlpha:false,antialias:false});
+    if(!gl)throw Error('No straight-alpha WebGL path');
+    var tex=gl.createTexture(),fb=gl.createFramebuffer(),limit=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    gl.bindTexture(gl.TEXTURE_2D,tex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,fb);
+    return function(image){
+        var w=image.naturalWidth,h=image.naturalHeight;
+        dimensions(w,h);
+        if(w>limit||h>limit||gl.isContextLost())throw Error('WebGL cannot load this patch');
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);
+        if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Invalid image framebuffer');
+        var bytes=new Uint8Array(w*h*4);
+        gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
+        if(gl.getError()!==gl.NO_ERROR||gl.isContextLost())throw Error('Straight RGBA unavailable');
+        return {straight:new win.ImageData(new Uint8ClampedArray(bytes.buffer),w,h)};
+    };
+}
+function alphaBlit(ctx,patch,t){
+    if(patch.straight){
+        // putImageData takes straight alpha; Canvas does the PNG-style multiply once.
+        ctx.putImageData(patch.straight,t[0]-t[4],t[1]-t[5],t[4],t[5],t[2],t[3]);
+    }else{
+        ctx.clearRect(t[0],t[1],t[2],t[3]);
+        ctx.drawImage(patch,t[4],t[5],t[2],t[3],t[0],t[1],t[2],t[3]);
+    }
+}
+async function chooseAlpha(win){
+    // 66-byte lossless WebP: x=gray and y=alpha. Verify every combination on black.
+    var grid=B.from('UklGRjoAAABXRUJQVlA4TC4AAAAv/8A/EM1VIKL/ATJpm86/+J2JmIDsvC//+c9//vOf//znP//5z3/+85///Ncw','base64');
+    async function bitmap(data,w,h){
+        var im=await win.createImageBitmap(new win.Blob([data],{type:'image/webp'}),
+            {premultiplyAlpha:'none',colorSpaceConversion:'none'});
+        try{dimensions(im.width,im.height);if(w && (im.width!==w||im.height!==h))throw Error('Bitmap dimensions');}
+        catch(e){im.close();throw e;}
+        return im;
+    }
+    async function correct(fn){
+        var p=await fn(grid,256,256),c=win.document.createElement('canvas');
+        c.width=c.height=256;
+        var ctx=c.getContext('2d');ctx.fillRect(0,0,256,256);
+        if(p.straight){
+            var tmp=win.document.createElement('canvas');tmp.width=tmp.height=256;
+            tmp.getContext('2d').putImageData(p.straight,0,0);ctx.drawImage(tmp,0,0);
+        }else{ctx.drawImage(p,0,0);p.close();}
+        var a=ctx.getImageData(0,0,256,256).data;
+        for(var i=0;i<65536;i++)if(a[4*i]!==Math.floor(((i&255)*(i>>>8)+127)/255))return false;
+        return true;
+    }
+    try{if(await correct(bitmap))return {name:'bitmap',decode:bitmap};}catch(e){}
+    var read=straightReader(win);
+    async function transfer(data,w,h){return read(await browserImage(win,[data],w,h,'image/webp'));}
+    if(!await correct(transfer))throw Error('Incompatible Canvas premultiplication');
+    return {name:'readback',decode:transfer};
+}
+async function exactWebP(win,data,w,h,stats){
+    if(!alphaPipelines.has(win))alphaPipelines.set(win,chooseAlpha(win));
+    var route=await alphaPipelines.get(win), patch=await route.decode(data,w,h);
+    stats.webpRoute=route.name;
+    return patch;
+}
+
+
+function canCompensateWebP(data){
+    return data.length>=20 && data.length<=80*1024*1024 && data.toString('ascii',0,4)==='RIFF' &&
+        data.toString('ascii',8,12)==='WEBP' && data.readUInt32LE(4)+8===data.length &&
+        (data.toString('ascii',12,16)!=='VP8X' || (data.length>=30 && !(data[20]&0x22)));
+}
+function looseWebP(win,web,stats,compensate){
+    var names=new Map(), containers=false;
+    if(compensate){
+        try {
+            var meta=json(path.join(web,'js/cgt-webp.json'));
+            if(meta.version===1 && Array.isArray(meta.files))meta.files.forEach(function(n){
+                if(typeof n==='string' && /^img\/.+\.(?:png|rpgmvp)$/i.test(n) && !/[\\:\x00]/.test(n) &&
+                    !n.split('/').some(function(p){return !p || /[ .]$/.test(p);})){
+                    names.set(n.toLowerCase(),n);
+                    if(/\.rpgmvp$/i.test(n))containers=true;
+                }
+            });
+        } catch(e) { /* Copies with only atlases do not need a loose image list. */ }
+    }
+    async function render(data){
+        var patch=await exactWebP(win,data,0,0,stats);
+        try {
+            var c=win.document.createElement('canvas');
+            c.width=patch.straight?patch.straight.width:patch.width;
+            c.height=patch.straight?patch.straight.height:patch.height;
+            alphaBlit(c.getContext('2d'),patch,[0,0,c.width,c.height,0,0]);
+            return c;
+        } finally {if(patch.close)patch.close();}
+    }
+    return {has:names.size>0,containers:containers,find:function(n){return names.get(n.toLowerCase());},
+        read:async function(name){
+            var data=await readFile(path.join(web,name));
+            if(!canCompensateWebP(data))throw Error('Unsupported WebP format');
+            return render(data);
+        },
+        // MV owns container I/O, loading, and URL lifetime. Only use the browser image
+        // that MV has already loaded; never read the container as a raw WebP file.
+        fromImage:async function(image){
+            var response=await win.fetch(image.src);
+            if(!response.ok)throw Error('Unavailable MV image');
+            if(Number(response.headers.get('Content-Length'))>80*1024*1024)return null;
+            var data=B.from(await response.arrayBuffer());
+            if(!canCompensateWebP(data))return null;
+            return render(data);
+        }};
+}
+
+function canvasImage(win,r,base,patch){
+    var canvas=win.document.createElement('canvas');
+    canvas.width=r.width;canvas.height=r.height;
+    var ctx=canvas.getContext('2d');
+    ctx.drawImage(base,0,0);ctx.imageSmoothingEnabled=false;
+    try {r.atlas.rects.forEach(function(t){alphaBlit(ctx,patch,t);});}
+    finally {if(patch.close)patch.close();}
+    return canvas;
+}
+
+
 function render(PNG,r,base,delta,mark,codec,counts,pixelsOnly){
-    var pixels=decodeWithCodec(base,delta,r.width,r.height,mark,codec), start=mark(), png;
+    var pixels=r.atlas?atlasRestore(PNG,r,base,delta,codec):decodeWithCodec(base,delta,r.width,r.height,mark,codec), start=mark(), png;
     if(pixelsOnly)return pixels;
     if(codec){
         try {png=codec.encode(pixels,r.width,r.height);if(!B.isBuffer(png) || png.length<33)png=null;}catch(e){}
@@ -127,7 +318,7 @@ function workerMain(port,options){
         if(cached){bases.delete(id);bases.set(id,cached);}
         var delta=timedRead(path.join(options.web,r.name+options.suffix),'deltaRead',mark);
         var base=cached ? Promise.resolve(cached) : Promise.all([timedRead(path.join(options.web,r.base),'baseRead',mark),delta]).then(function(pair){
-            var start=mark(), b=unpackBase(PNG,r,pair[0],codec,pair[1].subarray(44,76),counts);mark('basePng',start);
+            var start=mark(), b=unpackBase(PNG,r,pair[0],codec,expectedBase(r,pair[1]),counts);mark('basePng',start);
             if(b.length<=options.budget){
                 while(used+b.length>options.budget){var oldest=bases.keys().next().value;used-=bases.get(oldest).length;bases.delete(oldest);}
                 bases.set(id,b);used+=b.length;
@@ -144,8 +335,8 @@ function workerMain(port,options){
 }
 var workerThreads;
 try { workerThreads=require('worker_threads'); } catch(e) {} // Older NW.js: keep the original bridge.
-function workerPool(file,options,stats){
-    var env=process.env.DCTOOL_DELTA_WORKERS, limit=/^[0-4]$/.test(env || '')?Number(env):2;
+function workerPool(file,options,stats,workers){
+    var limit=workers;
     if(!workerThreads || !workerThreads.Worker || !file || !limit)return null;
     var lanes=[], queue=[], disabled=false, idle;
     options.budget=Math.floor(MAX/limit);
@@ -197,7 +388,25 @@ function workerPool(file,options,stats){
         queue.push({record:record,pixels:pixels,resolve:resolve,reject:reject});pump();
     });}};
 }
-function create(web, pngRoot, workerFile) {
+// A standalone export carries only bounded playback options. Never mutate the
+// NW.js process environment or load a module path from this file.
+function launchOptions(web) {
+    var env=process.env, workers=env.DCTOOL_DELTA_WORKERS;
+    var defaults={workers:/^[0-4]$/.test(workers || '')?Number(workers):2,
+        direct:env.DCTOOL_DELTA_DIRECT==='1',compensate:env.DCTOOL_WEBP_COMPENSATION==='1'};
+    if(workers!==undefined || env.DIFFCUT_RPG_HOME || env.DIFFCUT_NW_ROOT ||
+       env.DCTOOL_DELTA_DIRECT!==undefined || env.DCTOOL_WEBP_COMPENSATION!==undefined)return defaults;
+    var file=path.join(web,'js/cgt-mtool-host.json');
+    if(!fs.existsSync(file))return defaults;
+    check(fs.statSync(file).size<=512,'invalid MTool profile');
+    var cfg=json(file);
+    check(cfg && cfg.schema===1 && cfg.tool==='Diffcut Tool' && typeof cfg.direct==='boolean' &&
+        typeof cfg.compensate==='boolean' && Number.isInteger(cfg.workers) && cfg.workers>=0 && cfg.workers<=4,
+        'invalid MTool options');
+    return {direct:cfg.direct,workers:cfg.workers,compensate:cfg.compensate,mtool:true};
+}
+function create(web, pngRoot, workerFile, opts) {
+    opts=opts || launchOptions(web);
     web=path.resolve(web);
     pngRoot=pngRoot || path.join(web,'js');
     var pngFile=path.join(pngRoot,'cgt-png/png.js');
@@ -217,7 +426,7 @@ function create(web, pngRoot, workerFile) {
         var id=r.name.toLowerCase();check(!entries.has(id),'duplicate image');entries.set(id,r);
     });
     entries.forEach(function(r){check(!entries.has(r.base.toLowerCase()),'chained delta');});
-    pool=workerPool(workerFile,{cgtDeltaWorker:1,web:web,pngFile:pngFile,pngRoot:pngRoot,suffix:deltaSuffix,profile:!!stats.stageMs},stats);
+    pool=workerPool(workerFile,{cgtDeltaWorker:1,web:web,pngFile:pngFile,pngRoot:pngRoot,suffix:deltaSuffix,profile:!!stats.stageMs},stats,opts.workers);
     function crypt(data) {
         if (!key) {
             var text=json(path.join(web,'data/System.json')).encryptionKey;
@@ -245,7 +454,7 @@ function create(web, pngRoot, workerFile) {
         },function(e){pending.delete(id);throw e;});
         pending.set(id,promise);return promise;
     }
-    function readBase(r,b,delta){var start=mark(), data=unpackBase(PNG,r,b,codec,delta.subarray(44,76),stats);mark('basePng',start);return data;}
+    function readBase(r,b,delta){var start=mark(), data=unpackBase(PNG,r,b,codec,expectedBase(r,delta),stats);mark('basePng',start);return data;}
     function loadBase(r,delta) {
         return memo(baseId(r),function(){
             stats.baseReads++;
@@ -270,10 +479,26 @@ function create(web, pngRoot, workerFile) {
             });
         });
     }
+    // Only entries whose original PNG files were byte-for-byte identical.
+    function exactFile(r,b,d) {
+        check(!r.atlas && !r.prefix && d.length===108 && d[9]===2 &&
+            hash(d,codec).toString('hex')===r.exactFile[1] &&
+            hash(b,codec).toString('hex')===r.exactFile[0] &&
+            b.length>=33 && b.readUInt32BE(16)===r.width && b.readUInt32BE(20)===r.height,
+            'identical PNG mismatch');
+        stats.exactFiles=(stats.exactFiles||0)+1;
+        return b;
+    }
     function read(name,pixels) {
         var r=entries.get(String(name).toLowerCase());
         if(!r)return Promise.reject(new Error('CGT: unindexed image '+name));
         function work(){
+            if(r.exactFile && !pixels){
+                return schedule(function(){
+                    return Promise.all([readFile(path.join(web,r.base)),readFile(path.join(web,r.name+deltaSuffix))])
+                        .then(function(pair){return exactFile(r,pair[0],pair[1]);});
+                });
+            }
             if(!pool)return readLocal(r,pixels);
             return pool.run(r,pixels).then(function(m){
                 stats.decoded++;if(m.baseHit)stats.cacheHits++;else stats.baseReads++;
@@ -304,7 +529,10 @@ function create(web, pngRoot, workerFile) {
     function wireSync(r){
         var id='d:'+r.name,base=baseId(r),png=cache.get(id);
         if(png)stats.cacheHits++;
-        else {
+        else if(r.exactFile){
+            png=exactFile(r,raw.sync.call(fs,path.join(web,r.base)),raw.sync.call(fs,path.join(web,r.name+deltaSuffix)));
+            remember(id,png);
+        } else {
             var tick=mark(), delta=raw.sync.call(fs,path.join(web,r.name+deltaSuffix));mark('deltaRead',tick);
             var pixels=cache.get(base);
             if(!pixels){
@@ -316,8 +544,40 @@ function create(web, pngRoot, workerFile) {
         hits[r.name]=(hits[r.name]||0)+1;
         return wrap(r.name,png);
     }
+    function readCanvas(win,r){
+        return schedule(function(){
+            var a=r.atlas;
+            var base=memo('canvas:'+r.base+':'+a.baseFile,function(){
+                stats.baseReads++;
+                return readFile(path.join(web,r.base)).then(function(data){
+                    check(hash(data).toString('hex')===a.baseFile,'atlas base file');
+                    if(data.slice(0,16).equals(header))data=B.concat([B.from('89504e470d0a1a0a0000000d49484452','hex'),data.slice(32)]);
+                    check(data.length>=33 && data.readUInt32BE(16)===r.width && data.readUInt32BE(20)===r.height,'atlas base dimensions');
+                    return browserImage(win,[data],r.width,r.height);
+                }).then(function(img){return {length:r.width*r.height*4,image:img};});
+            });
+            var patch=readFile(path.join(web,r.name)).then(function(data){
+                atlasCheck(r,data);
+                if(/^webp(-lossy)?$/.test(a.format||'')){
+                    function original(){return browserImage(win,[data],a.size[0],a.size[1],'image/webp');}
+                    if(opts.compensate && !r.color && canCompensateWebP(data))
+                        return exactWebP(win,data,a.size[0],a.size[1],stats).then(function(patch){
+                            stats.webpCompensated=(stats.webpCompensated||0)+1;return patch;
+                        },function(){stats.webpFallback=(stats.webpFallback||0)+1;return original();});
+                    return original();
+                }
+                var parts=r.color?[data.slice(0,33),B.from(r.color,'base64'),data.slice(33)]:[data];
+                return browserImage(win,parts,a.size[0],a.size[1]);
+            });
+            return Promise.all([base,patch]).then(function(pair){
+                var c=canvasImage(win,r,pair[0].image,pair[1]);
+                hits[r.name]=(hits[r.name]||0)+1;stats.decoded++;stats.canvas=(stats.canvas||0)+1;
+                return c;
+            });
+        });
+    }
     function close(){if(pool){var current=pool;pool=null;current.close();}}
-    return {web:web,version:index.version,wireSync:wireSync,read:function(n){return read(n,false);},readPixels:function(n){return read(n,true);},wire:wire,hits:hits,errors:errors,stats:stats,close:close,find:function(n){return entries.get(n.toLowerCase());}};
+    return {web:web,readCanvas:readCanvas,hasAtlas:index.files.some(function(r){return !!r.atlas;}),version:index.version,wireSync:wireSync,read:function(n){return read(n,false);},readPixels:function(n){return read(n,true);},wire:wire,hits:hits,errors:errors,stats:stats,close:close,find:function(n){return entries.get(n.toLowerCase());}};
 }
 // v2 already preserves exists/stat/listing on disk. Adapt only whole-file reads of indexed paths.
 function installFiles(api){
@@ -414,8 +674,10 @@ function install(win,api) {
 }
 // MV 1.6 Bitmap already lazily copies _image when a writable canvas is requested.
 // Keep just the immutable source initially so bltImage does not read modified pixels.
-function installDirect(win,api){
-    if(process.env.DCTOOL_DELTA_DIRECT!=='1')return;
+function installDirect(win,api,opts){
+    var direct=opts.direct;
+    var loose=looseWebP(win,api.web,api.stats,opts.compensate);
+    if(!direct && !api.hasAtlas && !loose.has)return;
     function setup(){
         var Bitmap=win.Bitmap, Utils=win.Utils, decrypter=win.Decrypter;
         if(!Bitmap || !Utils || Utils.RPGMAKER_NAME!=='MV' || !/^1\.6\./.test(Utils.RPGMAKER_VERSION) || !decrypter || !win.ImageData)return;
@@ -428,7 +690,12 @@ function installDirect(win,api){
                 var u=new win.URL(url,root);
                 if(u.search || u.hash || u.href.slice(0,root.length)!==root)return;
                 var n=decodeURIComponent(u.href.slice(root.length));
-                return api.find(n) || (decrypter.hasEncryptedImages && !decrypter.checkImgIgnore(url) && api.find(n.replace(/\.png$/i,'.rpgmvp')));
+                var wrapped=decrypter.hasEncryptedImages && !decrypter.checkImgIgnore(url);
+                var file=wrapped?n.replace(/\.png$/i,'.rpgmvp'):n;
+                var entry=api.find(n) || (wrapped && api.find(file));
+                if(entry)return entry; // An indexed delta/atlas always takes precedence.
+                var listed=loose.find(file);
+                if(listed && /\.rpgmvp$/i.test(listed)===!!wrapped)return {loose:listed,container:wrapped};
             } catch(e) {}
         }
         function eligible(r){
@@ -441,31 +708,110 @@ function installDirect(win,api){
             if(!isSource(this._image))return clear.apply(this,arguments);
             this._image=null;this._errorListener=this._loadListener=null;
         };
+        // Let MV remove its image listeners and revoke its own blob URL in _onLoad.
+        // Swap only at the subsequent decode boundary, before PIXI or listeners see it.
+        var pending=new WeakMap(), onLoad=p._onLoad;
+        if(loose.containers && typeof onLoad==='function')p._onLoad=function(event){
+            var b=this, image=b._image, args=arguments;
+            if(event && event.target && event.target!==image)return;
+            var r=b._loadingState==='decrypting' && b._decodeAfterRequest && locate(b._url);
+            if(!r || !r.container || !image || !/^blob:/.test(image.src))
+                return onLoad.apply(b,args);
+            if(pending.has(b))return;
+            var job={image:image,url:image.src};pending.set(b,job);
+            function complete(source){
+                if(pending.get(b)!==job)return;
+                if(b._image!==image || image.src!==job.url || b._loadingState!=='decrypting'){
+                    pending.delete(b);return;
+                }
+                job.source=source;job.early=b.__baseTexture;
+                try {onLoad.apply(b,args);} finally {if(pending.get(b)===job)pending.delete(b);}
+            }
+            loose.fromImage(image).then(function(source){
+                if(!source)api.stats.webpSkipped=(api.stats.webpSkipped||0)+1;
+                complete(source);
+            },function(){
+                api.stats.webpFallback=(api.stats.webpFallback||0)+1;
+                complete(null); // Keep MV's already loaded image, without another request.
+            });
+        };
         p.decode=function(){
             if(this._cgtPixelToken){this._decodeAfterRequest=true;return;}
+            var job=pending.get(this);
+            if(job && job.source && job.image===this._image && this._loadingState==='decryptCompleted'){
+                pending.delete(this);
+                var source=job.source, early=this.__baseTexture, writable=this.__canvas;
+                source._cgtSource=true;this._image=source;
+                if(writable){
+                    writable.width=source.width;writable.height=source.height;
+                    this.__context.drawImage(source,0,0);
+                }
+                if(early && early.loadSource)early.loadSource(writable || source);
+                // _renewCanvas may have replaced a texture already borrowed by a tilemap.
+                if(job.early && job.early!==early && job.early.loadSource)job.early.loadSource(writable || source);
+                count.success++;api.stats.webpCompensated=(api.stats.webpCompensated||0)+1;
+                api.stats.webpContainers=(api.stats.webpContainers||0)+1;
+            }
             return decodeImage.apply(this,arguments);
         };
+        var createCanvas=p._createCanvas;
+        p._createCanvas=function(){
+            var borrowed=this._cgtPixelToken && this.__baseTexture;
+            var result=createCanvas.apply(this,arguments);
+            if(borrowed && this.__baseTexture!==borrowed && borrowed.loadSource){
+                this.__baseTexture=borrowed;
+                borrowed.loadSource(this.__canvas);
+            }
+            return result;
+        };
         p._requestImage=function(url){
+            var previous=pending.get(this);
+            if(previous){pending.delete(this);win.URL.revokeObjectURL(previous.url);}
             this._cgtPixelToken=null;
             var b=this,r=b._decodeAfterRequest && locate(url);
-            if(!r)return request.apply(b,arguments);
-            if(!eligible(r)){count.profileFallback++;return request.apply(b,arguments);}
+            if(!r || r.container || (!direct && !r.atlas && !r.loose))return request.apply(b,arguments);
+            if(!r.atlas && !eligible(r)){count.profileFallback++;return request.apply(b,arguments);}
             // A reused Bitmap can already have a texture or writable surface; defer to MV.
             if(b.__canvas || b.__baseTexture || b._image)return request.apply(b,arguments);
             var token={};b._cgtPixelToken=token;b._url=url;b._loadingState='requesting';
+            // MV tilemaps may borrow a texture before any asynchronous source is ready.
+            var placeholder=win.document.createElement('canvas');
+            placeholder.width=placeholder.height=1;
+            placeholder._cgtSource=true;b._image=placeholder;
             function fallback(){
                 if(b._cgtPixelToken!==token)return;
-                count.unexpectedFallback++;b._cgtPixelToken=null;request.call(b,url);
+                if(r.loose)api.stats.webpFallback=(api.stats.webpFallback||0)+1;
+                else count.unexpectedFallback++;
+                b._cgtPixelToken=null;
+                if(b._image===placeholder)b._image=null;
+                var early=b.__baseTexture;
+                request.call(b,url);
+                if(early && early.loadSource)b.addLoadListener(function(){
+                    var source=b.__canvas || b._image;
+                    if(source && early.source!==source)early.loadSource(source);
+                });
             }
-            api.readPixels(r.name).then(function(data){
+            (r.loose?loose.read(r.loose):r.atlas?api.readCanvas(win,r):api.readPixels(r.name)).then(function(data){
                 if(b._cgtPixelToken!==token)return;
                 try {
-                    var source=win.document.createElement('canvas');source.width=r.width;source.height=r.height;
-                    var pixels=new Uint8ClampedArray(data.buffer,data.byteOffset,data.byteLength);
-                    source.getContext('2d').putImageData(new win.ImageData(pixels,r.width,r.height),0,0);
+                    var source=data;
+                    if(!r.atlas && !r.loose){
+                        source=win.document.createElement('canvas');source.width=r.width;source.height=r.height;
+                        var pixels=new Uint8ClampedArray(data.buffer,data.byteOffset,data.byteLength);
+                        source.getContext('2d').putImageData(new win.ImageData(pixels,r.width,r.height),0,0);
+                    }
                     source._cgtSource=true;b._image=source;
-                    // Leave __canvas and __baseTexture to the original MV lazy getters.
+                    var early=b.__baseTexture;
+                    var writable=b.__canvas;
+                    if(writable){
+                        writable.width=source.width;writable.height=source.height;
+                        b.__context.drawImage(source,0,0);
+                    }
+                    if(early && early.loadSource)early.loadSource(writable || source);
+                    b._setDirty();
+                    // Leave unused writable canvases and textures to MV's lazy getters.
                 } catch(e){fallback();return;}
+                if(r.loose)api.stats.webpCompensated=(api.stats.webpCompensated||0)+1;
                 count.success++;b._cgtPixelToken=null;b._loadingState='loaded';b._callLoadListeners();
             },fallback);
         };
@@ -477,8 +823,22 @@ function attach(win, pngRoot, workerFile) {
     var dir=decodeURIComponent(win.location.pathname.replace(/^\/(?=[A-Za-z]:)/,''));
     var appRoot=process.env.DIFFCUT_NW_ROOT || path.dirname(process.execPath);
     var web=win.location.protocol==='file:' ? path.dirname(dir) : path.join(appRoot,/^\/?www\//i.test(dir)?'www':'');
-    var api=install(win,create(web,pngRoot,workerFile || path.join(web,'js/cgt-delta.js')));
-    installDirect(win,api);
+    // Other NW.js hosts may use their own executable. Resolve only an actual
+    // application entry next to a Diffcut profile, never a relative cwd guess.
+    if(!process.env.DIFFCUT_NW_ROOT && win.location.protocol==='chrome-extension:'){
+        var main=process.mainModule && process.mainModule.filename;
+        if(main && path.isAbsolute(main) && /^index\.html$/i.test(path.basename(main)) &&
+            fs.existsSync(path.join(path.dirname(main),'js/cgt-mtool-host.json')))web=path.dirname(main);
+    }
+    var opts=launchOptions(web);
+    if(!fs.existsSync(path.join(web,'js/cgt-index.json')) && fs.existsSync(path.join(web,'js/cgt-webp.json'))){
+        if(!opts.compensate)return;
+        var loose={web:web,find:function(){},stats:{},close:function(){}};
+        win.CgtDelta=loose;installDirect(win,loose,opts);return loose;
+    }
+    var api=install(win,create(web,pngRoot,workerFile || path.join(web,'js/cgt-delta.js'),opts));
+    if(opts.mtool)api.mtool=opts;
+    installDirect(win,api,opts);
     win.addEventListener('pagehide',api.close,{once:true});return api;
 }
 if(workerThreads && !workerThreads.isMainThread && workerThreads.workerData && workerThreads.workerData.cgtDeltaWorker===1) {

@@ -12,6 +12,8 @@ Wire format, little endian: <8sBBHIIQQQ32s32s followed by one zlib stream.
 Fields are magic, version, mode, tile edge, width, height, RGBA byte length,
 uncompressed body length, compressed body length, base SHA-256, target SHA-256.
 Modes 0/1/2 are full XOR, tiled XOR, identical. Identical has no stream or body.
+Mode 3 stores a row-major LSB-first bit per pixel (zero padding), followed by
+R, G, B, A planes of the selected target pixels, each in increasing pixel order.
 A tiled body is a uint32 count followed by ascending uint32 tile indices and
 exact edge-clipped RGBA XOR bytes. Tiles use row-major 32x32 cells.
 """
@@ -26,7 +28,7 @@ __all__ = ["encode", "decode"]
 
 _MAGIC = b"CGTDELTA"
 _VERSION = 1
-_FULL, _TILED, _SAME = 0, 1, 2
+_FULL, _TILED, _SAME, _PLANAR = 0, 1, 2, 3
 _TILE = 32
 _HEADER = struct.Struct("<8sBBHIIQQQ32s32s")
 _U32 = struct.Struct("<I")
@@ -34,7 +36,7 @@ _MAX_RGBA = 64 * 1024 * 1024
 _MAX_DIMENSION = 65536
 # Conservative bound on clipped-cell count for any admitted image.
 _MAX_TILES = 65536
-_MAX_BODY = _MAX_RGBA + 4 * _MAX_TILES + 4
+_MAX_BODY = _MAX_RGBA + _MAX_RGBA // 32
 _MAX_COMPRESSED = _MAX_BODY + 1024 * 1024
 
 
@@ -121,7 +123,7 @@ def decode(base_rgba: bytes, payload: bytes, width: int, height: int, *, restore
         raise ValueError("unsupported delta header")
     if (stored_width, stored_height, stored_length) != (width, height, length):
         raise ValueError("delta image dimensions or RGBA length mismatch")
-    if mode not in (_FULL, _TILED, _SAME):
+    if mode not in (_FULL, _TILED, _SAME, _PLANAR):
         raise ValueError("unsupported delta mode")
     if compressed_length != len(payload) - _HEADER.size:
         raise ValueError("compressed length mismatch or trailing bytes")
@@ -138,6 +140,9 @@ def decode(base_rgba: bytes, payload: bytes, width: int, height: int, *, restore
         raise ValueError("full XOR length mismatch")
     if mode == _TILED and not (4 < body_length <= length + 4 * tile_count + 4):
         raise ValueError("tiled XOR length exceeds image bounds")
+    masks = (width * height + 7) // 8
+    if mode == _PLANAR and (not masks < body_length <= masks + length or (body_length - masks) % 4):
+        raise ValueError("invalid planar length")
     if body_length > _MAX_BODY or not compressed_length:
         raise ValueError("invalid compressed body length")
     compressed = payload[_HEADER.size:]
@@ -151,6 +156,14 @@ def decode(base_rgba: bytes, payload: bytes, width: int, height: int, *, restore
     base = np.frombuffer(base_rgba, dtype=np.uint8)
     if mode == _FULL:
         result = np.bitwise_xor(base, np.frombuffer(raw, dtype=np.uint8)).tobytes()
+    elif mode == _PLANAR:
+        bits = np.unpackbits(np.frombuffer(raw, np.uint8, count=masks), bitorder="little")
+        count = (body_length - masks) // 4
+        if bits[width * height:].any() or np.count_nonzero(bits) != count:
+            raise ValueError("invalid planar mask")
+        image = base.copy().reshape(-1, 4)
+        image[bits[:width * height].view(bool)] = np.frombuffer(raw, np.uint8, offset=masks).reshape(4, count).T
+        result = image.tobytes()
     else:
         count = _U32.unpack_from(raw)[0]
         if not (1 <= count <= tile_count):

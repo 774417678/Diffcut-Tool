@@ -4,7 +4,7 @@ import re
 import subprocess
 import sys
 import zipfile
-from app.update import full_inventory
+from app.update import ALLOWED, full_inventory
 
 project = Path(__file__).resolve().parent
 app = project / 'app'
@@ -35,7 +35,7 @@ with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=5) as bun
             relative = file.relative_to(app)
             if '__pycache__' in relative.parts:
                 continue
-            if name == 'rpg' and relative.parts[1] not in ('delta.py', 'rgss.py', 'nw_runtime.py', 'nwjs.json', 'codec.py', 'pixels.py', 'image_pipeline.py', 'diff-native.dll', 'deflate.dll', 'libdeflate-LICENSE.txt', 'delta-bridge.js', 'translation-bridge.js', 'translation.py', 'cgt-png'):
+            if name == 'rpg' and relative.as_posix() not in ALLOWED and relative.parts[1] != 'cgt-png':
                 continue
             assert file.suffix.lower() not in {'.rvf', '.cgtd', '.rgssad', '.rgss3a', '.rmmzsave'}
             if file.parent == engine and file.name in unity_extension:
@@ -43,7 +43,7 @@ with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=5) as bun
             bundle.write(file, prefix + relative.as_posix())
 with zipfile.ZipFile(archive) as bundle:
     full_inventory(bundle)
-    if prefix + 'rpg/cgt-png/cgt-png-native.node' not in bundle.namelist() or bundle.testzip() or any(Path(n).name.lower() in {'nw.exe', 'nw.dll', 'node.dll', '.diffcut-nw.json', 'diffcut-paths.json'} for n in bundle.namelist()):
+    if any(prefix + member not in bundle.namelist() for member in ('rpg/cgt-png/cgt-png-native.node', 'rpg/libwebpdecoder.dll', 'rpg/dct-godot/dctgodot.dll', 'rpg/dct-godot/dav1d.dll', 'rpg/dct-godot/deflate.dll', 'rpg/dct-godot/dct.gdextension', 'rpg/dct-godot/THIRD-PARTY.txt')) or bundle.testzip() or any(Path(n).name.lower() in {'nw.exe', 'nw.dll', 'node.dll', '.diffcut-nw.json', 'diffcut-paths.json'} for n in bundle.namelist()):
         raise ValueError('Invalid or non-portable release archive')
     sha = hashlib.sha256(archive.read_bytes()).hexdigest()
     with archive.with_suffix('.zip.sha256').open('x', encoding='ascii', newline='\n') as checksum:

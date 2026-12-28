@@ -1,17 +1,18 @@
 using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal sealed class ExportDialog : Form {
-    readonly RadioButton full, migrate;
+    readonly RadioButton full, migrate, mtool;
     readonly CheckBox saves;
     readonly bool processed, rpg, rgss;
-    internal string Mode { get { return rgss ? "full" : !processed ? "copy" : full.Checked ? "full" : migrate!=null && migrate.Checked ? "dctool" : "keep"; } }
+    internal string Mode { get { return rgss ? "full" : !processed ? "copy" : full.Checked ? "full" : mtool.Checked ? "mtool" : migrate!=null && migrate.Checked ? "dctool" : "keep"; } }
     internal bool IncludeSaves { get { return !rpg || saves.Checked; } }
-    internal static bool NeedsRestore(Game game) {return game.kind=="RGSS" || game.kind=="Unity Delta";}
+    internal static bool NeedsRestore(Game game) {return game.kind=="Kiri LZ4" || game.kind=="RGSS" || game.kind=="Unity Delta";}
     internal static bool Rpg(Game game) {return (game.engine=="MV" || game.engine=="MZ") && game.kind!="RVF";}
     internal static bool Processed(Game game) {return Rpg(game) && (game.Shared || game.ProcessedRpg || game.Has(".diffcut-nw.json"));}
     internal ExportDialog(Game game,Ink ink):this(new[]{game},ink) {}
@@ -25,31 +26,30 @@ internal sealed class ExportDialog : Form {
         rpg=selected.Any(Rpg);
         processed=selected.Any(Processed);
         bool canMigrate=processed && selected.Where(Processed).All(g=>g.HasDelta);
-        int height=processed?478:rpg?258:218;
+        int height=processed?584:rpg?258:218;
         ClientSize=new Size(590,height);
-        Note(batch?"已选择 "+selected.Length+" 个游戏  ·  RGSS 和 Unity 差分自动还原，普通游戏直接复制":game.engine+"   /   "+game.name,20,"accent");
+        Note(batch?"已选择 "+selected.Length+" 个游戏  ·  Kiri、RGSS 和 Unity 差分自动还原，普通游戏直接复制":game.engine+"   /   "+game.name,20,"accent");
         if(rgss) {
-            Note(game.kind=="Unity Delta"?"完整还原 Unity 资源并导出独立运行版。":"还原 RGSS 资源并导出独立运行版，包含本地存档。",60,"dim");
+            Note(game.kind=="Kiri LZ4"?"还原完整 XP3 / PIMG，导出独立版，包含本地存档。":game.kind=="Unity Delta"?"完整还原 Unity 资源并导出独立运行版。":"还原 RGSS 资源并导出独立运行版，包含本地存档。",60,"dim");
         } else if(processed) {
             Note(batch?"以下选项仅作用于已处理的 MV/MZ 游戏，自动合并运行库。":"以下方式均包含游戏运行库（NW.js），无需另外复制公共库。",50,"accent");
-            migrate=new RadioButton { Text="DCTool 版  ·  保留裁剪，不带差分加载组件",Name="DCTool",Enabled=canMigrate };
-            Add(migrate,26,86,530,28);
-            Note(canMigrate?"在另一台电脑上用 DCTool 2.4.1 或更新版启动，不直接运行游戏 EXE。":"仅在所有已处理的 MV/MZ 游戏均有图片差分时可选。",117,"dim");
-            var keep=new RadioButton { Text="独立运行版  ·  保留裁剪，自带所需加载组件",Name="Keep",Checked=true };
-            Add(keep,26,152,530,28);
-            Note("直接运行游戏 EXE，保留差分、WebP、音频和译表加载功能。",183,"dim");
-            full=new RadioButton { Text="完全还原游戏结构",Name="Full" };
-            Add(full,26,218,530,28);
-            Note("展开差分和 WebP 为 PNG，移除裁剪和外挂译表加载脚本。",249,"dim");
-            Note("有损画质和音质无法恢复，参数记录随导出保留。",285,"accent");
-            Note("请勿将有损压缩后的游戏进行分发。",310,"accent");
+            migrate=Option(ink,"DCTool","DCTool 版  ·  保留裁剪，不带差分加载组件",
+                canMigrate?"在另一台电脑上用 DCTool 2.4.1 或更新版启动，不直接运行游戏 EXE。":"仅在所有已处理的 MV/MZ 游戏均有图片差分时可选。",86,canMigrate);
+            Option(ink,"Keep","独立运行版  ·  保留裁剪，自带所需加载组件",
+                "直接运行游戏 EXE，保留差分、WebP、音视频和译表加载功能。",156,true).Checked=true;
+            mtool=Option(ink,"MTool","MTool 启动版  ·  保留裁剪和图片加载设置",
+                "在 MTool 中选择导出的游戏 EXE。AV1 视频会核验 NW.js 兼容性。",226,true);
+            full=Option(ink,"Full","完全还原游戏结构",
+                "展开差分和 WebP 为 PNG，移除裁剪和外挂译表加载脚本。",296,true);
+            Note("有损画质和音质无法恢复，参数记录随导出保留。",367,"accent");
+            Note("请勿将有损压缩后的游戏进行分发。",392,"accent");
         } else {
             Note(batch?"每个游戏使用单独目录。请勿分发经过有损压缩的游戏。":"原样导出游戏文件，不进行压缩或格式转换。",60,"dim");
             if(!batch && game.Has("有损压缩参数.json"))Note("请勿将有损压缩后的游戏进行分发。",87,"accent");
         }
         if(rpg) {
-            saves=new CheckBox { Text="包含 MV/MZ 本地 save 存档（个人自用时勾选）",Name="Saves" };
-            Add(saves,26,height-129,536,26);
+            saves=new ExportSaveCard(ink) { Text="包含 MV/MZ 本地 save 存档（个人自用时勾选）",Name="Saves" };
+            Add(saves,24,processed?431:height-140,540,38);
         }
         Note("请先关闭游戏。将在所选位置新建目录，不覆盖已有文件。",height-96,"dim");
         var cancel=new TileButton("取消","normal",null,()=>DialogResult=DialogResult.Cancel);
@@ -57,10 +57,66 @@ internal sealed class ExportDialog : Form {
         Add(cancel,296,height-60,104,40);Add(next,414,height-60,148,40);
         CancelButton=cancel;ink.Apply(this);Shown+=(s,e)=>ink.Apply(this);
     }
+    RadioButton Option(Ink ink,string name,string title,string details,int y,bool enabled) {
+        var option=new ExportModeCard(ink,details) {Name=name,Text=title,Enabled=enabled};
+        Add(option,24,y,540,62);return option;
+    }
     void Add(Control c,int x,int y,int w,int h) { c.SetBounds(x,y,w,h);Controls.Add(c); }
     void Note(string value,int y,string role) {
         Add(new Label {Text=value,Tag=role,UseMnemonic=false,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft},24,y,546,25);
     }
+}
+
+// Keep these controls as siblings to preserve native radio grouping and keyboard handling.
+internal static class ExportCardPaint {
+    internal static void Paint(Graphics g,Control c,Ink ink,bool checkBox,bool selected,bool focused,string details) {
+        g.Clear(ink.Page);
+        g.SmoothingMode=SmoothingMode.AntiAlias;
+        Color border=focused || selected ? ink.Violet : ColorTranslator.FromHtml(ink.Night?"#56506A":"#C7BBD8");
+        Ink.Fill(g,selected?ink.Tint:(ink.Night?ink.Field:ink.Paper),new Rectangle(1,1,c.Width-3,c.Height-3),12,border);
+        if(focused) {
+            using(var p=new Pen(ink.Violet) {DashStyle=DashStyle.Dash})
+            using(var path=Ink.Box(new Rectangle(4,4,c.Width-9,c.Height-9),9))g.DrawPath(p,path);
+        }
+        Color label=c.Enabled?ink.Text:ink.Muted;
+        Color indicator=selected?ink.Violet:ink.Muted;
+        var icon=new Rectangle(15,details==null?(c.Height-14)/2:14,14,14);
+        using(var p=new Pen(indicator,1.5f)) using(var b=new SolidBrush(indicator)) {
+            if(checkBox) {
+                g.DrawRectangle(p,icon);
+                if(selected)g.DrawLines(p,new[]{new Point(icon.X+3,icon.Y+7),new Point(icon.X+6,icon.Y+10),new Point(icon.X+11,icon.Y+4)});
+            } else {
+                g.DrawEllipse(p,icon);
+                if(selected)g.FillEllipse(b,icon.X+4,icon.Y+4,6,6);
+            }
+        }
+        Ink.Write(g,c.Text,c.Font,new Rectangle(39,details==null?0:6,c.Width-52,details==null?c.Height:29),label);
+        if(details!=null)Ink.Write(g,details,c.Font,new Rectangle(39,32,c.Width-52,23),ink.Muted);
+    }
+}
+internal sealed class ExportModeCard : RadioButton {
+    readonly Ink ink;readonly string details;
+    internal ExportModeCard(Ink ink,string details) {
+        this.ink=ink;this.details=details;AccessibleDescription=details;
+        SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
+        Cursor=Cursors.Hand;
+    }
+    protected override void OnPaint(PaintEventArgs e) {ExportCardPaint.Paint(e.Graphics,this,ink,false,Checked,Focused && ShowFocusCues,details);}
+    protected override void OnCheckedChanged(EventArgs e) {base.OnCheckedChanged(e);Invalidate();}
+    protected override void OnGotFocus(EventArgs e) {base.OnGotFocus(e);Invalidate();}
+    protected override void OnLostFocus(EventArgs e) {base.OnLostFocus(e);Invalidate();}
+}
+internal sealed class ExportSaveCard : CheckBox {
+    readonly Ink ink;
+    internal ExportSaveCard(Ink ink) {
+        this.ink=ink;
+        SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
+        Cursor=Cursors.Hand;
+    }
+    protected override void OnPaint(PaintEventArgs e) {ExportCardPaint.Paint(e.Graphics,this,ink,true,Checked,Focused && ShowFocusCues,null);}
+    protected override void OnCheckedChanged(EventArgs e) {base.OnCheckedChanged(e);Invalidate();}
+    protected override void OnGotFocus(EventArgs e) {base.OnGotFocus(e);Invalidate();}
+    protected override void OnLostFocus(EventArgs e) {base.OnLostFocus(e);Invalidate();}
 }
 
 public partial class Library {
@@ -102,7 +158,7 @@ public partial class Library {
         parent=Path.GetFullPath(parent);
         if(Linked(parent) || ContainsPath(GameFolder,parent) || ContainsPath(RuntimeFolder,parent) || ContainsPath(Base.TrimEnd('\\'),parent))
             throw new IOException("请选择游戏库和工具目录之外的普通文件夹。");
-        string name=Path.GetFileName(game.Root)+(mode=="full"?"-还原":mode=="keep"?"-独立版":mode=="dctool"?"-DCTool":"-导出");
+        string name=Path.GetFileName(game.Root)+(mode=="full"?"-还原":mode=="mtool"?"-MTool":mode=="keep"?"-独立版":mode=="dctool"?"-DCTool":"-导出");
         var path=Path.Combine(parent,name);
         for(int i=2;Directory.Exists(path) || File.Exists(path);i++)path=Path.Combine(parent,name+" ("+i+")");
         return path;
@@ -115,7 +171,11 @@ public partial class Library {
                 if(dialog.ShowDialog(this)!=DialogResult.OK)return;
                 using(var picker=new FolderBrowserDialog {Description="选择导出位置（每个游戏新建一个目录）",ShowNewFolderButton=true}) {
                     if(picker.ShowDialog(this)!=DialogResult.OK)return;
-                    if(selected.Length==1)await ExportTo(selected[0],picker.SelectedPath,dialog.Mode,dialog.IncludeSaves);
+                    if(selected.Length==1) {
+                        var path=await ExportTo(selected[0],picker.SelectedPath,dialog.Mode,dialog.IncludeSaves);
+                        if(dialog.Mode=="mtool")
+                            MessageBox.Show(this,"请在 MTool 主页选择此目录中的游戏主程序（通常为 Game.exe）。\r\n"+path,"MTool 启动版已导出");
+                    }
                     else {
                         int done=await ExportMany(selected,picker.SelectedPath,dialog.Mode,dialog.IncludeSaves);
                         MessageBox.Show(this,"成功导出 "+done+" / "+selected.Length+" 个游戏。"+
@@ -147,10 +207,13 @@ public partial class Library {
         restoring=busy=true;ShowSelection();
         try {
             Append("开始导出  "+game.name);
-            if(game.kind=="Unity Delta")
+            if(game.kind=="Kiri LZ4")
+                await RunPython("rpg/kirikiri.py",new {action="export",root=game.Root,exe=Path.GetFileName(game.exe),dest});
+            else if(game.kind=="Unity Delta")
                 await RunPython("unity.py",new {action="unity-restore",root=game.Root,exe=Path.GetFileName(game.exe),dest,library_layout=true,threads=storage.threads});
             else await RunPython("rpg/delta.py",new {action="export",root=game.Root,engine=game.engine,dest,mode,
-                entry=Path.GetFileName(game.exe),include_saves=includeSaves,library=GameFolder});
+                entry=Path.GetFileName(game.exe),include_saves=includeSaves,library=GameFolder,
+                mtool_options=mode=="mtool"?new {workers=storage.deltaWorkers,direct=storage.deltaDirect,compensate=storage.webpCompensation}:null});
             if(!Directory.Exists(dest))throw new IOException("未找到导出的目录。");
             return dest;
         } finally {restoring=busy=false;ShowSelection();}

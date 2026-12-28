@@ -42,7 +42,7 @@ public partial class Library {
         if(game.kind=="UnityFS")return bundles?CompressionSupport.Available:CompressionSupport.Disabled;
         if(game.kind!="原版")return CompressionSupport.AlreadyPacked;
         if(game.ExperimentalDelta)return CompressionSupport.Unavailable;
-        if(game.engine=="Unity" || game.IsRgss || game.engine=="MV" || game.engine=="MZ")
+        if(game.engine=="Unity" || game.engine=="Kirikiri" || game.IsRgss || game.engine=="MV" || game.engine=="MZ")
             return CompressionSupport.Available;
         return CompressionSupport.Unavailable;
     }
@@ -175,8 +175,14 @@ public partial class Library {
     Batch activeBatch;
     sealed class Batch {
         internal string UnityLabel {get{return UnityLabelFor(Codec);}}
-        internal readonly int Codec, Quality, Threads, Level, Workers, WebP, WebPMethod, WebPQuality, Audio;
+        internal readonly string ImageFormat;
+        internal readonly bool ImageReencode;
+        internal readonly string Video, VideoPreset;
+        internal readonly int VideoCrf;
+        internal readonly int Codec, Quality, Threads, Level, Workers, DeltaMode, WebP, WebPMethod, WebPQuality, Audio;
         internal readonly bool Repack, Shared, UnityDiff, WithBundles, RgssDelta, Raw;
+        internal readonly int KiriWorkers,KiriLevel;
+        internal readonly bool KiriDelta,KiriPimg;
         internal readonly string Ntfs;
         internal readonly CancellationToken Token;
         internal CompressionPlan PlanFor(Game game) {
@@ -190,8 +196,13 @@ public partial class Library {
             Quality=options.quality;Threads=options.threads;
             UnityDiff=Repack || fromLibrary?options.unityDiff:ui.unityDiff.Checked;
             WithBundles=options.withBundles || UnityDiff;RgssDelta=storage.rgssDelta;
-            Audio=storage.audioEnabled?storage.audioQuality:0;
-            WebP=storage.webp;WebPMethod=storage.webpMethod;WebPQuality=storage.webpQuality;
+            KiriWorkers=storage.kiriWorkers;KiriLevel=storage.kiriHigh?storage.kiriLevel:0;
+            KiriDelta=storage.kiriDelta;KiriPimg=storage.kiriPimg;
+            Video=storage.videoEnabled?storage.videoCodec:null;
+            VideoPreset=storage.VideoPreset; VideoCrf=storage.VideoCrf;
+            Audio=storage.audioEnabled?storage.AudioProfile:0;
+            ImageFormat=storage.imageFormat;ImageReencode=storage.imageReencode;
+            DeltaMode=storage.deltaMode;WebP=storage.webp;WebPMethod=storage.webpMethod;WebPQuality=storage.webpQuality;
             Level=fromLibrary?storage.level:Presets.Levels[ui.rpg.SelectedIndex];Workers=storage.workers;Shared=fromLibrary?storage.share:ui.share.Checked;Token=token;
         }
     }

@@ -11,6 +11,13 @@ using System.Windows.Forms;
 internal static class DeltaLoaderMaintenance {
     // Published embedded loaders plus the Windows native PNG test package. Normalize CRLF/BOM only.
     static readonly HashSet<string> Older = new HashSet<string> {
+        "85f939e92bc2fe7bfa499c5e0078230240e124b1830ae1c24c13020f6aa6aa14",
+        "50a59f2cab8d71aa083ff1cf41574704cc3637bc1b320b3f371de16f0ead588f",
+        "f4a3f672bfb1ef6f5be8513be4283b4b72848131b7ad5a7c33cae5fbec2680e8",
+        "a20eb5dd08973e4b0233d3a1d56999bcb85597ac031e33d318f1e99a6db9f5af",
+        "5154fa2a4ce2fd66fd29b4d6d71b12a934772041244c3cc6a527d608dfcb23bd",
+        "5d549a1d195949ff60a84a8e3c1c381243fded921539f04ab41b8a8d6e3f8359",
+        "40afc301f9679ac3b7a9f80cd4edb336bd9277a5f1e8df31faba6a4c4f55ee11",
         "bb5e11b21f6099bdda5a3d34aad2e7cbea871dc91776bbd4925897a19bc29979",
         "14945c1df7a4590658dec9f06a691313e70b35a6c7842bdad330bfcf2192e624",
         "a042615c767e5bc5e1d1852a32de69387774059dc5443cf4fd04c2bfe1c75af2",
@@ -19,7 +26,7 @@ internal static class DeltaLoaderMaintenance {
         "4f7b775206c5156d396819c5552df00cd53ebed74c4b86f5ab5691d2e903d992"
     };
     // The supported upgrade target ships alongside this launcher. Update together with the legacy list on the next loader release.
-    const string BundledId="40afc301f9679ac3b7a9f80cd4edb336bd9277a5f1e8df31faba6a4c4f55ee11";
+    const string BundledId="e38561f1b794e5218808420925553bd23a18091306aa50c9de7fa2b02329e2b8";
     const string Tag="<script src=\"js/cgt-delta.js\"></script>";
     internal sealed class Candidate {
         internal readonly Game Game;
@@ -60,11 +67,14 @@ internal static class DeltaLoaderMaintenance {
         return bytes;
     }
     internal static Candidate Inspect(string root,Game g) {
-        if(!SafeFile(root,g.exe) || g.ExternalLoader || !g.UsesDeltaLoader)return null;
+        if(!SafeFile(root,g.exe) || g.ExternalLoader || !(g.UsesDeltaLoader || g.UsesWebPCompensation))return null;
         var core=g.engine=="MV"?"rpg_core.js":"rmmz_core.js";
         var web=g.Has("www/js/"+core)?Path.Combine(g.Root,"www"):g.Root;
         var js=Path.Combine(web,"js");var loader=Path.Combine(js,"cgt-delta.js");
-        if(!SafeFile(root,loader)||!SafeFile(root,Path.Combine(js,"cgt-index.json")) || !SafeFile(root,Path.Combine(js,"cgt-png","png.js")))return null;
+        if(!SafeFile(root,loader))return null;
+        if(g.HasDelta) {
+            if(!SafeFile(root,Path.Combine(js,"cgt-index.json")) || !SafeFile(root,Path.Combine(js,"cgt-png","png.js")))return null;
+        } else if(g.engine!="MV" || !SafeFile(root,Path.Combine(js,"cgt-webp.json")))return null;
         var bytes=ReadSmall(loader,256*1024);var normalized=Fingerprint(bytes);
         if(normalized==BundledId || !Older.Contains(normalized))return null;
         var html=Path.Combine(web,"index.html");
@@ -112,7 +122,7 @@ public partial class Library {
                 var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach(var game in snapshot) {
                     token.ThrowIfCancellationRequested();
-                    if(!game.UsesDeltaLoader || !seen.Add(game.Root))continue;
+                    if(!(game.UsesDeltaLoader || game.UsesWebPCompensation) || !seen.Add(game.Root))continue;
                     try {var candidate=DeltaLoaderMaintenance.Inspect(root,game);if(candidate!=null)found.Add(candidate);}
                     catch(IOException){} catch(UnauthorizedAccessException){} catch(ArgumentException){}
                 }
@@ -130,7 +140,7 @@ public partial class Library {
         if(!Paths.Equals(root,GameFolder))return;
         var shown=String.Join("\r\n",candidates.Take(8).Select(c=>c.Game.name));
         if(candidates.Count>8)shown+="\r\n…";
-        if(MessageBox.Show(this,"发现 "+candidates.Count+" 个游戏内置了旧版差分加载器：\r\n"+shown+
+        if(MessageBox.Show(this,"发现 "+candidates.Count+" 个游戏内置了旧版差分或 WebP 加载器：\r\n"+shown+
             "\r\n\r\n请先退出这些游戏。是否更新为本机新版加载器？只替换加载器，并在原目录保留 .bak 备份；不修改差分资源或存档。",
             "差分加载器更新",MessageBoxButtons.YesNo,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         busy=true;Enabled=false;
@@ -142,7 +152,7 @@ public partial class Library {
             if(IsDisposed)return;
             foreach(var result in results)Append(result.Text);
             int ok=results.Count(r=>r.Ok);
-            MessageBox.Show(this,"已更新 "+ok+" / "+results.Length+" 个差分加载器。"+(ok<results.Length?"未更新的项目请查看日志。":"重新启动游戏后生效。"),"差分加载器更新");
+            MessageBox.Show(this,"已更新 "+ok+" / "+results.Length+" 个图像加载器。"+(ok<results.Length?"未更新的项目请查看日志。":"重新启动游戏后生效。"),"差分加载器更新");
         } finally {busy=false;if(!IsDisposed){Enabled=true;ShowSelection();}}
     }
 }

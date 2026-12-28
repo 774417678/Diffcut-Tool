@@ -35,3 +35,7 @@ __pycache__/
 /Diffcut.Agent.dll
 /Agent.sha256
 /AgentIcon.png
+
+/app/rpg/cgt-png/cgt-png-native.node
+/app/rpg/libwebpdecoder.dll
+/app/rpg/dct-godot/*.dll

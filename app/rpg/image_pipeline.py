@@ -191,7 +191,7 @@ class ImageAdapter:
         return match(paths, records, on_pair, on_base)
 
 
-def run(paths, pool, workers, level, duplicates, adapter, copy, defer_copy):
+def run(paths, pool, workers, level, duplicates, adapter, copy, defer_copy, strategy=0):
     """The adapter supplies decoded bases, output budget and verified storage I/O."""
     cache = ReferenceCache(adapter.decode)
     sizes = {}
@@ -206,9 +206,15 @@ def run(paths, pool, workers, level, duplicates, adapter, copy, defer_copy):
             raise ValueError('图片尺寸已变化')
         limit, member = adapter.prepare(path, base, record)
         raw = record['raw']
-        payload = pixels.encode(ref.raw, raw, *size, level, max_size=limit, base_digest=ref.digest)
+        if strategy == 3 and raw != ref.raw:
+            return adapter.write_atlas(path,base,record,ref,member,limit)
+        payload = pixels.encode(ref.raw, raw, *size, level, max_size=limit, base_digest=ref.digest, strategy=0 if strategy==3 else strategy)
         if payload is None:
             return None
+        if strategy == 3 and payload[9] == codec._SAME:
+            adapter.exact_copy(path,base,member,payload,limit)
+            if 'exactFile' not in member:
+                return None
         stored = adapter.write(path, payload)
         if codec.decode(ref.raw, stored, *size, restore=pixels.restore) != raw:
             raise ValueError('像素校验失败')

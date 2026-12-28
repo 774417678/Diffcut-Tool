@@ -5,7 +5,7 @@ using System.Web.Script.Serialization;
 // Keep the paths file beside the launcher. Relative settings follow the portable folder.
 public sealed class StoragePaths {
     internal const string DefaultGame = "game";
-    internal const int DefaultWorkers = 12, DefaultUnityThreads = 14;
+    internal const int DefaultWorkers = 12, DefaultUnityThreads = 14, DefaultKiriWorkers = 8, DefaultGodotWorkers = 12;
     internal const int DefaultDeltaWorkers = 2, MaxDeltaWorkers = 4;
     public string runtime { get; set; }
     public string game { get; set; }
@@ -20,11 +20,52 @@ public sealed class StoragePaths {
     public int deltaWorkers { get; set; }
     public bool rgssDelta { get; set; }
     public bool deltaDirect { get; set; }
+    public int deltaMode { get; set; }
+    public bool webpCompensation { get; set; }
+    internal static readonly string[] Formats = { "png", "png-lossy", "webp", "webp-lossy", "auto" };
+    public string imageFormat { get; set; }
+    public bool imageReencode { get; set; }
     public int webp { get; set; }
     public int webpMethod { get; set; }
     public int webpQuality { get; set; }
+    public bool videoEnabled { get; set; }
+    public string videoCodec { get; set; }
     public bool audioEnabled { get; set; }
     public int audioQuality { get; set; }
+    public string audioCodec { get; set; }
+    public int opusRate { get; set; }
+    internal static readonly int[] OpusRates = {128,160,192,256};
+    internal static readonly string[] HevcPresets = {"ultrafast","superfast","veryfast","faster","fast","medium","slow","slower","veryslow","placebo"};
+    public int av1Preset { get; set; }
+    public int av1Crf { get; set; }
+    public string hevcPreset { get; set; }
+    public int hevcCrf { get; set; }
+    public bool godotAudioEnabled { get; set; }
+    public int godotOpusRate { get; set; }
+    public bool godotCustomRate { get; set; }
+    public bool godotCustomPreset { get; set; }
+    public bool godotCustomCrf { get; set; }
+    public bool godotCustomQuality { get; set; }
+    public bool godotWebpEnabled { get; set; }
+    public string godotLastVideo { get; set; }
+    public int kiriWorkers { get; set; }
+    public int kiriLevel { get; set; }
+    public bool kiriDelta { get; set; }
+    public bool kiriPimg { get; set; }
+    public bool kiriHigh { get; set; }
+    public string godotVideo { get; set; }
+    public int godotWorkers { get; set; }
+    public int godotTheoraQuality { get; set; }
+    public int godotAv1Preset { get; set; }
+    public int godotAv1Crf { get; set; }
+    public int godotWebpMethod { get; set; }
+    public int godotWebpQuality { get; set; }
+    internal static readonly string[] GodotVideos = {"keep","intra","inter","av1"};
+    internal int AudioProfile { get {return audioCodec=="opus"?opusRate:audioQuality;} }
+    internal string AudioLabel { get {return audioCodec=="opus"?"Opus "+opusRate+" / "+(opusRate/2)+" kbps（双 / 单）":"Vorbis Q"+audioQuality;} }
+    internal string VideoPreset { get {return videoCodec=="hevc"?hevcPreset:av1Preset.ToString(System.Globalization.CultureInfo.InvariantCulture);} }
+    internal int VideoCrf { get {return videoCodec=="hevc"?hevcCrf:av1Crf;} }
+    internal string VideoLabel { get {return (videoCodec=="hevc"?"H.265":"AV1")+" · "+VideoPreset+" · CRF "+VideoCrf;} }
     public string ntfs { get; set; }
     public int unity { get; set; }
     public bool unityDiff { get; set; }
@@ -34,20 +75,47 @@ public sealed class StoragePaths {
     public StoragePaths() {
         runtime = "runtime"; game = DefaultGame; theme = "dark"; ntfs = "auto";
         agent = updates = doubleClick = share = true;
-        level = 9; workers = DefaultWorkers; deltaWorkers = DefaultDeltaWorkers; webp = 1; webpMethod = 6; webpQuality = 92;
-        unity = 0; unityDiff = false; withBundles = true; quality = 255; threads = DefaultUnityThreads; audioEnabled = false; audioQuality = 7;
+        level = 9; workers = DefaultWorkers; deltaWorkers = DefaultDeltaWorkers; deltaDirect = true; imageFormat = "auto"; imageReencode = false; webp = 1; webpMethod = 6; webpQuality = 92;
+        unity = 0; unityDiff = false; withBundles = true; quality = 255; threads = DefaultUnityThreads; videoCodec = "av1"; audioEnabled = false; audioQuality = 7; opusRate = 192;
+        av1Preset=8; av1Crf=35; hevcPreset="medium"; hevcCrf=26;
+        kiriWorkers=DefaultKiriWorkers;kiriDelta=kiriPimg=true;kiriLevel=9;
+        godotOpusRate=32;godotLastVideo="intra";
+        godotCustomRate=godotCustomPreset=godotCustomCrf=godotCustomQuality=godotWebpEnabled=true;
+        godotVideo="keep"; godotWorkers=DefaultGodotWorkers; godotTheoraQuality=6; godotAv1Preset=8; godotAv1Crf=35; godotWebpMethod=6; godotWebpQuality=92;
     }
     internal void Normalize() {
         if (theme != "light" && theme != "dark" && theme != "system") theme = "dark";
         if (level != 1 && level != 3 && level != 6 && level != 9) level = 9;
         if (workers < 1 || workers > 16) workers = DefaultWorkers;
+        if (deltaMode < 0 || deltaMode > 2) deltaMode = 0;
         deltaWorkers = ValidDeltaWorkers(deltaWorkers);
-        if (webp < 0 || webp > 2) webp = 1;
+        if (Array.IndexOf(Formats,imageFormat)<0) imageFormat="auto";
+        webp = imageFormat.StartsWith("png",StringComparison.Ordinal) ? 0 : imageFormat=="webp-lossy" ? 2 : 1;
         if (webpMethod < 0 || webpMethod > 6) webpMethod = 6;
         if (webpQuality < 0 || webpQuality > 100) webpQuality = 92;
         if (ntfs != "on" && ntfs != "off") ntfs = "auto";
         if (unity < 0 || unity > 3) unity = 0;
+        if (videoCodec != "hevc") videoCodec = "av1";
+        if(audioCodec==null && Array.IndexOf(OpusRates,audioQuality)>=0) {audioCodec="opus";opusRate=audioQuality;}
+        if(audioCodec!="opus")audioCodec="vorbis";
         if (audioQuality < 1 || audioQuality > 9) audioQuality = 7;
+        if(Array.IndexOf(OpusRates,opusRate)<0)opusRate=192;
+        if(av1Preset<4 || av1Preset>12)av1Preset=8;
+        if(av1Crf<0 || av1Crf>63)av1Crf=35;
+        if(Array.IndexOf(HevcPresets,hevcPreset)<0)hevcPreset="medium";
+        if(hevcCrf<0 || hevcCrf>51)hevcCrf=26;
+        if(Array.IndexOf(GodotVideos,godotVideo)<0)godotVideo="keep";
+        if(godotVideo!="keep")godotLastVideo=godotVideo;
+        if(Array.IndexOf(GodotVideos,godotLastVideo)<1)godotLastVideo="intra";
+        if(godotOpusRate<24 || godotOpusRate>128)godotOpusRate=32;
+        if(kiriWorkers<1 || kiriWorkers>8)kiriWorkers=DefaultKiriWorkers;
+        if(kiriLevel<3 || kiriLevel>12)kiriLevel=9;
+        if(godotWorkers<1 || godotWorkers>16)godotWorkers=DefaultGodotWorkers;
+        if(godotTheoraQuality<0 || godotTheoraQuality>10)godotTheoraQuality=6;
+        if(godotAv1Preset<4 || godotAv1Preset>12)godotAv1Preset=8;
+        if(godotAv1Crf<0 || godotAv1Crf>63)godotAv1Crf=35;
+        if(godotWebpMethod<0 || godotWebpMethod>6)godotWebpMethod=6;
+        if(godotWebpQuality<0 || godotWebpQuality>100)godotWebpQuality=92;
         if (quality < 1 || quality > 255) quality = 255;
         if (threads < 1 || threads > 16) threads = DefaultUnityThreads;
     }
@@ -88,7 +156,7 @@ public sealed class StoragePaths {
         }
     }
     public static StoragePaths Load() {
-        if (!File.Exists(Settings)) return new StoragePaths();
+        if (!File.Exists(Settings)) { var defaults = new StoragePaths(); defaults.Normalize(); return defaults; }
         var paths = Json.Deserialize<StoragePaths>(File.ReadAllText(Settings));
         if (paths == null) throw new IOException("存储设置无效。");
         paths.Normalize();
@@ -100,7 +168,10 @@ public sealed class StoragePaths {
         try {
             Normalize();
             File.WriteAllText(temp, Json.Serialize(new { game=Portable(Games), runtime=Portable(Runtimes), theme, agent, updates, doubleClick,
-                level, workers, deltaWorkers, deltaDirect, rgssDelta, share, webp, webpMethod, webpQuality, audioEnabled, audioQuality, ntfs, unity, unityDiff, withBundles, quality, threads }));
+                level, workers, deltaWorkers, deltaMode, deltaDirect, webpCompensation, rgssDelta, share, imageFormat, imageReencode, webp, webpMethod, webpQuality, audioEnabled, audioCodec, audioQuality, opusRate, videoEnabled, videoCodec, av1Preset, av1Crf, hevcPreset, hevcCrf,
+                kiriWorkers, kiriLevel, kiriDelta, kiriPimg, kiriHigh,
+                godotAudioEnabled, godotOpusRate, godotCustomRate, godotCustomPreset, godotCustomCrf, godotCustomQuality, godotWebpEnabled, godotLastVideo,
+                godotVideo, godotWorkers, godotTheoraQuality, godotAv1Preset, godotAv1Crf, godotWebpMethod, godotWebpQuality, ntfs, unity, unityDiff, withBundles, quality, threads }));
             if (File.Exists(Settings)) File.Replace(temp, Settings, null);
             else File.Move(temp, Settings);
         } finally { if (File.Exists(temp)) File.Delete(temp); }

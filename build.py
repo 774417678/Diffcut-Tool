@@ -85,25 +85,34 @@ def build_unity():
 if opts.png_addon_only:
     build_png_addon(opts.png_addon_only)
     raise SystemExit(0)
-if not opts.diff_only:
-    build_unity()
-if opts.unity_only:
-    raise SystemExit(0)
-library = Path(os.environ.get('DCTOOL_LIBDEFLATE',Path(sys.prefix)/'Library')).resolve()
-runtime = library/'bin/deflate.dll'
-flags = []
-if runtime.is_file():
-    flags = ['-DDCTOOL_DEFLATE', '-I'+str(library/'include'), str(library/'lib/deflate.lib')]
-elif 'DCTOOL_LIBDEFLATE' in os.environ:
-    raise FileNotFoundError(runtime)
+if os.environ.get('DCTOOL_VERIFIED_NATIVE') == '1' and not opts.diff_only and not opts.unity_only:
+    # Release staging may reuse a vetted Windows x64 runtime from an earlier build.
+    required = ('app/rpg/diff-native.dll', 'app/rpg/deflate.dll',
+                'app/rpg/cgt-png/cgt-png-native.node',
+                'app/engine/unityfs-container-portable/UnityMount.exe')
+    for name in required:
+        if not (root / name).is_file():
+            raise FileNotFoundError(root / name)
 else:
-    print('libdeflate unavailable, building the XOR-only backend')
-build_native(root/'app/rpg/diff-native.dll', 'diff.cpp', flags)
-if flags:
-    shutil.copyfile(runtime,root/'app/rpg/deflate.dll')
-if opts.diff_only:
-    raise SystemExit(0)
-build_png_addon(root/'app/rpg/cgt-png/cgt-png-native.node')
+    if not opts.diff_only:
+        build_unity()
+    if opts.unity_only:
+        raise SystemExit(0)
+    library = Path(os.environ.get('DCTOOL_LIBDEFLATE',Path(sys.prefix)/'Library')).resolve()
+    runtime = library/'bin/deflate.dll'
+    flags = []
+    if runtime.is_file():
+        flags = ['-DDCTOOL_DEFLATE', '-I'+str(library/'include'), str(library/'lib/deflate.lib')]
+    elif 'DCTOOL_LIBDEFLATE' in os.environ:
+        raise FileNotFoundError(runtime)
+    else:
+        print('libdeflate unavailable, building the XOR-only backend')
+    build_native(root/'app/rpg/diff-native.dll', 'diff.cpp', flags)
+    if flags:
+        shutil.copyfile(runtime,root/'app/rpg/deflate.dll')
+    if opts.diff_only:
+        raise SystemExit(0)
+    build_png_addon(root/'app/rpg/cgt-png/cgt-png-native.node')
 os.chdir(root)
 im = Image.new('RGBA', (256, 256))
 d = ImageDraw.Draw(im)
@@ -134,7 +143,7 @@ def build_agent():
     (root / "Agent.sha256").write_text(digest, encoding="ascii")
 
 build_agent()
-sources = ['Program.cs','StoragePaths.cs','UpdateCheck.cs','Announcements.cs','Patch.cs','GameArt.cs','CustomIcon.cs','GameNames.cs','Appearance.cs','LibraryView.cs','SettingsDialog.cs','Folders.cs','DirectoryLabels.cs','QueueWorker.cs','ExportGame.cs','QuickLaunch.cs','DeltaLoaderMaintenance.cs','CompressionRatio.cs','NtfsCompression.cs','LibraryActions.cs','Agent.cs','AgentCli.cs']
+sources = ['Program.cs','StoragePaths.cs','UpdateCheck.cs','Announcements.cs','Patch.cs','GameArt.cs','CustomIcon.cs','GameNames.cs','Appearance.cs','LibraryView.cs','SettingsDialog.cs','RpgSettings.cs','Folders.cs','DirectoryLabels.cs','QueueWorker.cs','ExportGame.cs','QuickLaunch.cs','DeltaLoaderMaintenance.cs','CompressionRatio.cs','NtfsCompression.cs','LibraryActions.cs','Agent.cs','AgentCli.cs']
 subprocess.run(['C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe','/nologo','/codepage:65001',
                 '/target:winexe','/win32manifest:Launcher.manifest','/win32icon:Game.ico','/optimize+','/resource:Mascot.png,Mascot.png',
                 '/resource:Agent.sha256,Agent.sha256','/resource:AgentIcon.png,AgentPortrait.png','/resource:app/update.py,UpdateBootstrap.py','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll',r'/out:app\Diffcut Tool.exe',*sources], check=True)

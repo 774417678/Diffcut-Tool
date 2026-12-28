@@ -30,9 +30,9 @@ public partial class Library {
         return new {
             version=UpdateCheck.Current.ToString(), total=games.Count, visible=list.Items.Count,
             selected=list.SelectedItems.Count, queued=queue.Count, busy, launching,
-            storage.theme,storage.share,storage.webp,storage.audioEnabled,storage.ntfs,storage.unityDiff,
-            storage.deltaWorkers,storage.deltaDirect,storage.rgssDelta,storage.level,storage.workers,storage.webpMethod,
-            storage.webpQuality,storage.audioQuality,storage.unity,storage.withBundles,storage.quality,storage.threads
+            storage.theme,storage.share,storage.imageFormat,storage.imageReencode,storage.webp,storage.audioEnabled,storage.videoEnabled,storage.videoCodec,storage.ntfs,storage.unityDiff,
+            storage.deltaWorkers,storage.deltaDirect,storage.webpCompensation,storage.rgssDelta,storage.level,storage.workers,storage.webpMethod,
+            storage.webpQuality,storage.audioCodec,storage.audioQuality,storage.opusRate,storage.av1Preset,storage.av1Crf,storage.hevcPreset,storage.hevcCrf,storage.unity,storage.withBundles,storage.quality,storage.threads
         };
     }
     Task<object> RunAgentTool(string raw,string userMessage,Dictionary<int,string> ids,CancellationToken token) {
@@ -210,7 +210,7 @@ public partial class Library {
             ntfs=batch.PlanFor(g).Ntfs && (batch.PlanFor(g).Engine || !ContainsPath(GameFolder,g.Root)),
             unityCrunch=g.engine=="Unity" && g.kind=="原版" && batch.PlanFor(g).Engine && !batch.UnityDiff && batch.Codec>1,
             alreadyInLibrary=ContainsPath(GameFolder,g.Root)}).ToArray(),
-            options=new {batch.UnityLabel,batch.UnityDiff,batch.WithBundles,batch.Threads,batch.Quality,batch.Level,batch.WebP,batch.WebPQuality,batch.Audio,batch.Shared,batch.RgssDelta,batch.Ntfs}};
+            options=new {batch.UnityLabel,batch.UnityDiff,batch.WithBundles,batch.Threads,batch.Quality,batch.Level,batch.ImageFormat,batch.ImageReencode,batch.WebP,batch.WebPQuality,batch.Audio,batch.Video,batch.VideoPreset,batch.VideoCrf,batch.Shared,batch.RgssDelta,batch.Ntfs}};
     }
     Form AgentDialogOwner() {
         var active=Form.ActiveForm;
@@ -307,7 +307,7 @@ public partial class Library {
         string message=title+" · "+targets.Length+" 项\r\n\r\n"+AgentQueueNames(targets);
         if(!raw && !dry && targets.Any(g=>g.engine=="Unity" && g.kind=="原版" && PlanFor(g).Engine) &&
            !unityDiff.Checked && codec.SelectedIndex>1)message+="\r\n\r\nCrunch 会有损重编码 Unity 纹理。";
-        if(!raw && !dry && targets.Any(g=>!g.IsRgss && g.engine!="Unity" && PlanFor(g).Engine))
+        if(!raw && !dry && targets.Any(g=>!g.IsRgss && g.engine!="Kirikiri" && g.engine!="Unity" && PlanFor(g).Engine))
             message+="\r\n\r\n"+DistributionWarning+"\r\n"+RpgCompressionWarning();
         if(!ConfirmAgent(message))return "未开始入库，已选游戏保留在待处理队列";
         token.ThrowIfCancellationRequested();

@@ -29,6 +29,15 @@ Diffcut Tool（DT）是一个 Windows 游戏库和独立副本生成工具。它
 - v2.2.0：旧启动器尚无安装器。备份后请退出程序，将 [一次性引导包](https://github.com/774417678/Diffcut-Tool/releases/download/v2.4.2/Diffcut-v2.2.0-to-v2.4.2-Bootstrap.zip) 的内容直接覆盖至启动器同级。之后可在工具内增量更新。
 - 更旧版本或修改过程序文件：关闭工具和游戏，保留 `game/`、`runtime/`、`diffcut-paths.json` 及自定义游戏库。备份后将新版便携包内的 `Diffcut Tool` 文件夹内容覆盖到原启动器目录。无需依次安装预览版，也无需重新处理已有游戏。路径配置和旧翻译副本保持兼容。
 
+## Windows 2.8.4
+
+- 修复 RPG Maker MV 图块进入地图时可能报 `Cannot read properties of undefined (reading 'width')` 的问题，并保留图片差分加载。
+- 增加 MV/MZ 的 MTool 启动版导出，保留图片处理配置并检查 AV1 对 NW.js 的要求。导出窗口的四种模式及存档选项改用圆角卡片，深色模式下禁用项亦清晰可读。
+- RPG Maker 设置支持垂直滚动，音频和视频参数分别设置。新增 Godot 独立 PCK、Kirikiri 标准 XP3 的参数页。Godot 的额外媒体依赖和版本限制不变；受保护的 XP3 不做逐项提取。
+- 新装采用已验证的默认值：深色主题、RPG 图片 12 线程、Unity 14 线程、Kirikiri 8 线程、Godot 12 线程；已保存的有效设置不覆盖。RPG/Godot 有损音视频处理不自动启用。
+
+Windows x64，需要 .NET Framework 4.8。从 v2.8.1 可用启动器的完整包更新。更旧版本建议关闭启动器后备份，再将 ZIP 解压覆盖原程序文件；保留 `game/`、`runtime/`、`diffcut-paths.json` 与存档。发布包不含游戏、存档或 NW.js。
+
 ## 启动器与默认方案
 
 游戏库按需加载本地游戏头像。MV/MZ 优先读取游戏自带的窗口图标；其他游戏读取 EXE 图标，无法读取时显示名称首字。新装默认使用黑夜模式，也可选择白天或跟随 Windows 应用的主题。右上角「设置」可切换游戏库、双击启动及启动时检测更新。

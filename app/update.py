@@ -22,7 +22,9 @@ ALLOWED = {EXE, 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'unity.py', 'u
     'engine/unityfs-container-portable/' + name for name in (
         'UnityMount.exe', 'unity-reader.dll', 'liblz4.dll', 'liblzma.dll')} | {
     'rpg/' + name for name in ('delta.py', 'rgss.py', 'nw_runtime.py', 'codec.py', 'pixels.py', 'image_pipeline.py', 'diff-native.dll', 'deflate.dll', 'libdeflate-LICENSE.txt', 'nwjs.json',
-                               'translation.py', 'translation-bridge.js', 'delta-bridge.js', 'cgt-png-native.node')}
+                               'translation.py', 'translation-bridge.js', 'delta-bridge.js', 'cgt-png-native.node',
+                               'canvas_codec.py', 'image_storage.py', 'kirikiri.py', 'xp3.py', 'video_compression.py', 'mtool-bridge.js', 'libwebpdecoder.dll', 'libwebp-COPYING.txt', 'godot_pck.py', 'godot_av1.py', 'godot_video.py', 'godot_voice.py', 'godot_webp.py')} | {
+    'rpg/dct-godot/' + name for name in ('dct.gdextension', 'dctgodot.dll', 'dav1d.dll', 'deflate.dll', 'THIRD-PARTY.txt')}
 LIMIT = 32 * 1024 * 1024
 FULL_LIMIT = 256 * 1024 * 1024
 FULL_WORKER = 'Diffcut Tool/update.py'
