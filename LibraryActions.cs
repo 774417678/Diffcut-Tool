@@ -40,11 +40,16 @@ public partial class Library {
         var icon=gameMenu.Items.Add("更换图标",null,(s,e)=>editArt.PerformClick());
         var divider=new ToolStripSeparator();
         gameMenu.Items.Add(divider);
+        var dcpKey=gameMenu.Items.Add("提取 DCP 密钥",null,(s,e)=>ExtractDcpKey());
         var save=gameMenu.Items.Add("导出游戏",null,(s,e)=>ExportGame());
         var remove=gameMenu.Items.Add("删除游戏",null,(s,e)=>DeleteGames());
         list.OpenMenu=point=>{
             bool multi=list.SelectedIndices.Count>1;
             rename.Visible=icon.Visible=divider.Visible=!multi;
+            var selected=list.SelectedItem as Game;
+            bool dcp=!multi && DcpMainPath(selected)!=null;
+            dcpKey.Visible=dcp;
+            dcpKey.Enabled=!busy && launching==0 && dcp;
             save.Text=multi?"批量导出":"导出游戏";
             remove.Text=multi?"批量删除":"删除游戏";
             save.Enabled=remove.Enabled=!busy && launching==0;

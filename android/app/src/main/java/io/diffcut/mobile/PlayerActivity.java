@@ -80,6 +80,16 @@ public final class PlayerActivity extends Activity {
         new Thread(()->{
             try {
                 GameTree tree=new GameTree(this,Uri.parse(getIntent().getStringExtra("tree")));
+                String keyProblem=tree.dcpKeyProblem();
+                if(keyProblem!=null) {
+                    runOnUiThread(()->{ if(!isFinishing()&&!isDestroyed()) {
+                        new AlertDialog.Builder(this).setTitle("需要 DCP 解密密钥")
+                            .setMessage("此游戏使用 DCP 加密资源，但游戏目录中缺少有效的 dcp-key.txt。\n\n请在桌面端运行解密工具生成密钥文件，并将 dcp-key.txt 放到游戏目录（与 game.dcp 同级）后重新启动游戏。\n\n"+keyProblem)
+                            .setPositiveButton("知道了",(d,i)->finish())
+                            .setOnCancelListener(d->finish()).show();
+                    }});
+                    return;
+                }
                 String overlayNotice=tree.mountExe(getIntent().getStringExtra("exe"));
                 LinkedSaves link=tree.linkedSaves(message->runOnUiThread(()->{
                     if(!isFinishing()&&!isDestroyed() && !saveNotice) {

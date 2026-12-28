@@ -291,10 +291,13 @@ final class CutJob {
         // Restrict recognition to files, not same-named folders. No recursive extension filter.
         Set<String> flat=new HashSet<>();
         for(String path:files.keySet())if(!path.contains("/"))flat.add(path.toLowerCase(Locale.ROOT));
-        if(!DesktopRuntime.standard(flat) || !files.containsKey("package.json") || files.get("package.json")>262144)return 0;
+        String manifestPath=files.containsKey("package.json")?"package.json":web+"package.json";
+        if(!DesktopRuntime.standard(flat) || !files.containsKey(manifestPath) || files.get(manifestPath)>262144)return 0;
         try {
-            String manifest=new String(read("package.json"),StandardCharsets.UTF_8);
-            if(!(web+"index.html").equals(new JSONObject(manifest).optString("main")))return 0;
+            String manifest=new String(read(manifestPath),StandardCharsets.UTF_8);
+            String main=new JSONObject(manifest).optString("main");
+            String entry=manifestPath.equals("package.json")?main:web+main;
+            if(!(web+"index.html").equals(entry))return 0;
         } catch(JSONException invalid) {return 0;}
         long skipped=0;
         Iterator<Map.Entry<String,Long>> it=files.entrySet().iterator();
@@ -335,7 +338,13 @@ final class CutJob {
     }
     private String process() throws Exception {
         progress.show("扫描原版",0,0);noCollision();scan("",0);
-        if(!engine("")) {require(engine("www/"),"未识别到 MV/MZ 原版");web="www/";}
+        if(!engine("")) {
+            String prefix=null;
+            for(String candidate:new String[]{"www/","package.nw/","package.nw/www/"})
+                if(engine(candidate)) { prefix=candidate; break; }
+            require(prefix!=null,"未识别到 MV/MZ 原版");
+            web=prefix;
+        }
         for(String marker:new String[]{"game.rvf",".diffcut-nw",".diffcut-nw.json",".diffcut-loader","下载游戏后打不开点我.txt","有损压缩参数.json",web+"js/cgt-index.json",web+"js/cgt-png",web+"js/cgt-delta.js",web+"js/cgt-webp.json",web+"js/cgt-audio.json"})
             require(!names.contains(marker),"检测到裁剪标记或文件冲突，请使用原版");
         boolean pngOnly=webp && requiresPng();
