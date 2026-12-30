@@ -1,133 +1,154 @@
-"""Protocol 1: portable BlueBox standard image and archive components."""
+"""Optional BlueBox CLI v1 adapter. No implicit fallback from native readers."""
+import hashlib
+import json
+import os
 from pathlib import Path
-import hashlib, json, os, shutil, stat, subprocess, sys, tempfile, time, zlib
+import re
+import subprocess
+import sys
 
-HOME = Path(__file__).resolve().parent.parent
-TOOL = HOME/'bluebox'/'BlueBox.Imaging.exe'
-FORMATS = ('auto','png','zlib','tlg','tlg5','tlg6')
-CAP = 64 << 20
+BASE = Path(__file__).resolve().parents[1]
+ACTIONS = ('capabilities', 'scan', 'decode', 'extract')
 
-def require(test, text='请求参数无效'):
-    if not test:
-        raise ValueError(text)
 
-def path_of(s, new=False):
-    require(isinstance(s,str) and s and not s.startswith(('\\\\','//')) and not any(ord(c)<32 for c in s))
-    p = Path(s)
-    require(p.is_absolute() and len(p.drive)==2 and ':' not in s[2:] and '..' not in p.parts)
-    if new:
-        require(not os.path.lexists(p) and p.parent.is_dir() and not p.is_reserved(), '输出目录必须不存在，且父目录必须存在')
-    for d in (p.parent if new else p, *p.parents):
-        info = d.lstat()
-        require(not (getattr(info,'st_file_attributes',0) & stat.FILE_ATTRIBUTE_REPARSE_POINT), '不接受链接')
-    return p.resolve(strict=not new)
+def _cli():
+    override = os.environ.get('DCTOOL_BLUEBOX_CLI')
+    portable = BASE / 'bluebox' / 'full' / 'bluebox-cli.exe'
+    config = BASE / 'bluebox' / 'backend.local.json'
+    if override:
+        path = Path(override)
+    elif portable.is_file():
+        path = portable
+    elif config.is_file():
+        path = Path(json.loads(config.read_text(encoding='utf-8-sig'))['cli'])
+    else:
+        path = portable
+    if not path.is_absolute() or path.name.lower() != 'bluebox-cli.exe' or not path.is_file():
+        raise FileNotFoundError('缺少蓝匣完整版，请设置 DCTOOL_BLUEBOX_CLI 为 bluebox-cli.exe 的绝对路径')
+    return path.resolve(strict=True)
 
-def run(req):
-    require(isinstance(req,dict))
-    op = req.get('action')
-    allowed = {'capabilities':set(), 'scan':{'path'}, 'extract':{'path','dest'},
-               'decode':{'path','dest','format','expected_size'}}
-    require(op in allowed and not set(req)-allowed[op]-{'action','timeout'},'不支持的操作或字段')
-    timeout = req.get('timeout',3600 if op=='extract' else 300)
-    require(type(timeout) is int and 1<=timeout<=86400)
-    until = time.monotonic()+timeout
-    require(TOOL.is_file() and not TOOL.is_symlink(), '缺少便携蓝匣组件')
-    def call(action, src, wd=HOME):
-        proc = subprocess.run([TOOL,action],cwd=wd,input=(str(src)+'\n').encode(),
-                              capture_output=True,timeout=max(0.01,until-time.monotonic()),
-                              creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-        require(proc.returncode==0,proc.stderr.decode('utf8','replace')[:320] or '读取失败')
-        return proc.stdout
-    result = dict(ok=True, protocol=1, action=op, version='1.2.5', backend='BlueBox.Standard',warnings=[],partial=False)
-    if op=='capabilities':
-        return dict(result,data=dict(version='1.2.5',component='BlueBox.Standard',
-                    upstream='https://github.com/rsh-cyber/BlueBox',formats=list(FORMATS),
-                    engines=['nscripter'],archives=['sar','nsa','ns2'],actions=list(allowed)))
-    src = path_of(req.get('path'))
-    archives=[]
-    if op!='decode':
-        require(src.is_dir(), '需要游戏目录')
-        for f in src.iterdir():
-            if f.suffix.lower() in ('.sar','.nsa','.ns2') and f.is_file():
-                archives.append(path_of(str(f)))
-                require(len(archives)<=256,'归档过多')
-        archives.sort()
-        files=sum(int(call('scan',f)) for f in archives)
-        require(files<=100000,'条目过多')
-        if op=='scan':
-            return dict(result,data=dict(candidates=[dict(engineId='nscripter',confidence='confirmed',
-                         archives=len(archives),files=files)] if archives else []))
-        require(archives,'没有标准 NScripter 归档')
-    dest = path_of(req.get('dest'),True)
-    require(src not in dest.parents and dest!=src,'输出不能位于输入目录内')
-    with tempfile.TemporaryDirectory(dir=dest.parent,prefix='.dct-bb-') as folder:
-        tmp = Path(folder)/'stage'
-        tmp.mkdir()
-        if op=='decode':
-            fmt=req.get('format','auto')
-            require(src.is_file() and src.stat().st_size<=CAP and fmt in FORMATS)
-            with src.open('rb') as s:
-                raw=s.read(CAP+1)
-            require(0<len(raw)<=CAP)
-            name='image.png'
-            if fmt=='auto':
-                fmt='tlg' if raw.startswith(b'TLG') else 'png' if raw.startswith(b'\x89PNG\r\n\x1a\n') else 'zlib'
-            if fmt=='zlib':
-                dec=zlib.decompressobj()
-                data=dec.decompress(raw,CAP+1)
-                require(dec.eof and not dec.unused_data and len(data)<=CAP,'无效或过大的压缩流')
-                name='output.bin'
-            elif fmt=='png':
-                from PIL import Image
-                import io
-                with Image.open(io.BytesIO(raw),formats=('PNG',)) as img:
-                    require(img.width*img.height<=16777216)
-                    img.verify()
-                data=raw
-            else:
-                require(fmt=='tlg' or raw.startswith(fmt.upper().encode()))
-                data=call('tlg',src)
-            if 'expected_size' in req:
-                require(type(req['expected_size']) is int and len(data)==req['expected_size'],'长度不一致')
-            out=tmp/name
-            out.write_bytes(data)
-            digest=hashlib.sha256(data).hexdigest()
-            with out.open('rb') as f:
-                require(hashlib.file_digest(f,'sha256').hexdigest()==digest)
-            result.update(verifiedFiles=1,data={'outputs':[dict(relativePath=name,byteLength=len(data),sha256=digest)]})
-        else:
-            total=count=0
-            with (tmp/'assets.jsonl').open('x',encoding='utf8') as catalog:
-                for arc in archives:
-                    target=tmp/'资源'/arc.name
-                    target.mkdir(parents=True)
-                    expected=int(call('extract',arc,target))
-                    got=0
-                    for item in target.rglob('*'):
-                        if not item.is_file():continue
-                        length=item.stat().st_size
-                        total+=length
-                        require(total<=2<<30 and time.monotonic()<until,'项目超出限制')
-                        with item.open('rb') as f:
-                            sha=hashlib.file_digest(f,'sha256').hexdigest()
-                        catalog.write(json.dumps(dict(relativePath=item.relative_to(tmp).as_posix(),byteLength=length,
-                                                      rawPath=str(dest/item.relative_to(tmp)),sha256=sha),ensure_ascii=False)+'\n')
-                        got+=1
-                    require(got==expected)
-                    count+=got
-            require(count==files)
-            result.update(records=count,rawFiles=count,manifest=str(dest/'assets.jsonl'),
-                          data=dict(coverageSummary=dict(recognizedArchives=len(archives),primaryGaps=0,
-                                    scope='standard NScripter archives only')))
-        tmp.rename(dest)
-    return result
 
-if __name__=='__main__':
+def _path(value):
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise ValueError('path / dest 需要绝对路径')
+    return Path(value).resolve()
+
+
+def _member(dest, name):
+    if not isinstance(name, str) or not name:
+        raise ValueError('蓝匣输出清单路径为空')
+    p = (dest / name).resolve(strict=True)
+    if not p.is_relative_to(dest) or not p.is_file():
+        raise ValueError('蓝匣产物缺失或超出输出目录')
+    return p
+
+
+def _verify(action, data, dest):
+    if action == 'decode':
+        outputs = data.get('outputs') or []
+        if not outputs:
+            raise ValueError('蓝匣未生成解码文件')
+        for record in outputs:
+            p = _member(dest, record['relativePath'])
+            with p.open('rb') as f:
+                digest = hashlib.file_digest(f, 'sha256').hexdigest()
+            if digest != record['sha256'].lower() or p.stat().st_size != record['bytes']:
+                raise ValueError('解码产物摘要或长度不符')
+        return {'verifiedFiles': len(outputs)}
+    if data.get('diagnosticOnly') or data.get('outcome') != 'completed':
+        raise ValueError('蓝匣项目未完整提取，请检查 outcome 和 extractionGaps')
+    _member(dest, 'bluebox.project.json')
+    manifest = _member(dest, 'assets.jsonl')
+    exported = rows = 0
+    with manifest.open(encoding='utf-8-sig') as f:
+        for line in f:
+            if not line.strip():
+                continue
+            record = json.loads(line)
+            rows += 1
+            if record.get('rawPath'):
+                _member(dest, record['rawPath'])
+                exported += 1
+    if not exported:
+        raise ValueError('项目中没有已落盘的原始资源')
+    return {'manifest': str(manifest), 'records': rows, 'rawFiles': exported}
+
+
+def run(request):
+    """Accept one dict and return a protocol-1 reply; never start the desktop UI."""
+    response = {'protocol': 1, 'backend': 'bluebox', 'ok': False}
     try:
-        raw=sys.stdin.readline(65537)
-        require(len(raw)<=65536)
-        answer=run(json.loads(raw.lstrip('\ufeff')))
-    except Exception as e:
-        answer=dict(ok=False,error=str(e)[:512],protocol=1,partial=False)
-    print(json.dumps(answer,ensure_ascii=False))
-    sys.exit(0 if answer['ok'] else 1)
+        if not isinstance(request, dict) or request.get('action') not in ACTIONS:
+            raise ValueError('支持的 action: ' + ', '.join(ACTIONS))
+        action = response['action'] = request['action']
+        allowed = {'action', 'timeout'}
+        args = [action]
+        dest = None
+        if action != 'capabilities':
+            allowed.add('path')
+            source = _path(request.get('path'))
+            if not (source.is_file() if action == 'decode' else source.is_dir()):
+                raise ValueError('decode 需要现有文件，scan / extract 需要现有目录')
+            args.extend([str(source), '--quiet'])
+        if action in ('decode', 'extract'):
+            allowed.add('dest')
+            dest = _path(request.get('dest'))
+            if dest.is_relative_to(source) or source.is_relative_to(dest) or os.path.lexists(dest):
+                raise ValueError('dest 必须是与来源分离且不存在的新目录')
+            args.extend(['--output', str(dest)])
+        if action == 'decode':
+            allowed.update(('format', 'expected_size'))
+            fmt = request.get('format', 'auto')
+            if not isinstance(fmt, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_./:+-]{0,95}', fmt):
+                raise ValueError('无效 format')
+            args.extend(['--format', fmt])
+            if 'expected_size' in request:
+                size = request['expected_size']
+                if type(size) is not int or not 1 <= size <= 134217728:
+                    raise ValueError('expected_size 超出范围')
+                args.extend(['--expected-size', str(size)])
+        if action == 'extract':
+            args.extend(['--no-compose', '--no-semantic'])
+        if request.keys() - allowed:
+            raise ValueError('未知参数: ' + ', '.join(sorted(request.keys() - allowed)))
+        timeout = request.get('timeout', 3600 if action == 'extract' else 300)
+        if type(timeout) is not int or not 1 <= timeout <= 86400:
+            raise ValueError('timeout 必须是 1–86400 秒的整数')
+        cli = _cli()
+        if dest:
+            dest.mkdir(parents=True, exist_ok=False)
+            response['dest'] = str(dest)
+        process = subprocess.run([str(cli), *args], cwd=cli.parent, stdin=subprocess.DEVNULL,
+                                 capture_output=True, timeout=timeout,
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        response['exitCode'] = process.returncode
+        try:
+            result = json.loads(process.stdout.decode('utf-8-sig'))
+        except (ValueError, UnicodeError):
+            raise ValueError('蓝匣未返回 JSON: ' + process.stderr[:512].decode('utf-8', 'replace')) from None
+        if not isinstance(result, dict) or result.get('schemaVersion') != 1 or result.get('command') != action:
+            raise ValueError('蓝匣响应协议或命令不匹配')
+        response.update(version=result.get('appVersion'), partial=bool(result.get('partial')),
+                        warnings=result.get('warnings', []), data=result.get('data'))
+        if process.returncode or result.get('exitCode') != 0 or result.get('ok') is not True or response['partial']:
+            response['error'] = result.get('error') or '蓝匣只完成部分操作或返回失败'
+            return response
+        if not isinstance(response['data'], dict):
+            raise ValueError('蓝匣缺少数据对象')
+        if dest:
+            response.update(_verify(action, response['data'], dest))
+        response['ok'] = True
+    except subprocess.TimeoutExpired:
+        response['error'] = '蓝匣处理超时'
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError) as exc:
+        response['error'] = str(exc)
+    return response
+
+
+if __name__ == '__main__':
+    try:
+        reply = run(json.loads(sys.stdin.buffer.readline().decode('utf-8-sig')))
+    except ValueError as exc:
+        reply = {'protocol': 1, 'ok': False, 'error': str(exc)}
+    print(json.dumps(reply, ensure_ascii=True, separators=(',', ':')))
+    sys.exit(0 if reply['ok'] else 1)

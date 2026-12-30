@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>dctool-bluebox</AssemblyName>
+    <RootNamespace>BlueBox.Core</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Profiles/Xp3Classic.json" LogicalName="BlueBox.Xp3Classic" />
+    <EmbeddedResource Include="Profiles/Xp3Modern.json" LogicalName="BlueBox.Xp3Modern" />
+    <EmbeddedResource Include="Profiles/Xp3Cx.json" LogicalName="BlueBox.Xp3Cx" />
+    <EmbeddedResource Include="Profiles/Xp3Neko.json" LogicalName="BlueBox.Xp3Neko" />
+    <EmbeddedResource Include="Profiles/Cx204-2F9.bin" LogicalName="BlueBox.Cx204-2F9" />
+  </ItemGroup>
+</Project>

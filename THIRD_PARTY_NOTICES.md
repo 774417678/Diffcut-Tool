@@ -17,9 +17,16 @@ Diffcut Tool 的非商业许可仅约束本项目原创部分。以下组件及�
 
 [BlueBox](https://github.com/rsh-cyber/BlueBox) v1.2.5, commit 941d12324647a09634ec32a778517d0c06224a7d.
 Copyright (c) 2026 rsh-cyber and BlueBox Contributors. MIT license: bluebox/LICENSE.txt.
-This build adapts the TLG image reader (without desktop preview), PNG encoder,
-NScripter archive reader, BurikoBits bit reader and Bzip2Payload in a separate
-DCTool standard-format helper. The complete BlueBox product is not bundled.
+Two DCTool helpers are built from it:
+- native/BlueBox.Imaging: TLG image reader (without desktop preview), PNG encoder,
+  NScripter archive reader, BurikoBits bit reader and Bzip2Payload (standard formats).
+- native/BlueBox.Xp3: pruned XP3-only reader/decryptor (41 C# files and 5 profile
+  resources), published as the self-contained single-file bluebox/dctool-bluebox.exe.
+  It handles protected/encrypted XP3 inspection and extraction only; no desktop UI,
+  sandbox, semantic models or other engines.
+bluebox/licenses/ and bluebox/README.txt document the pruned build. The complete
+BlueBox desktop product is not bundled; the optional --bluebox-backend adapter can
+use an externally installed full BlueBox CLI 1.2.5 (bluebox-cli.exe) when present.
 The self-contained .NET 10 runtime license and notices are under bluebox/dotnet-*.
 
 ## FFmpeg • dedicated Theora encoder

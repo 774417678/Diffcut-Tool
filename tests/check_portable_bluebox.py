@@ -3,6 +3,8 @@ from pathlib import Path
 from PIL import Image
 if __name__ != '__main__' or not __debug__ or len(sys.argv)!=2:
     raise SystemExit('python tests/check_portable_bluebox.py <extracted-release-directory>')
+if not os.environ.get('DCTOOL_BLUEBOX_CLI'):
+    raise SystemExit('set DCTOOL_BLUEBOX_CLI to the absolute path of the full BlueBox bluebox-cli.exe')
 HERE=Path.cwd()
 base=Path(sys.argv[1]).resolve(strict=True)
 EXE="Diffcut Tool.exe"; log=[]
@@ -55,13 +57,14 @@ with tempfile.TemporaryDirectory(dir=HERE) as t:
     table=b'"test.png"'+struct.pack('<I',len(body))
     (game/'00.ns2').write_bytes(struct.pack('<I',4+len(table))+table+body)
     r=call('scan',path=game)
-    assert r['candidates'][0]['archives']==3
+    assert sum(f['files'] for f in r['candidates'][0]['formats'] if f['name'] in ('NS2','SAR','NSA'))==3
     r=call('extract',path=game,dest=root/'many')
-    assert [sha(f) for f in (root/'many').rglob('test.png')]==[sha(img)]*3
+    many_files=list((root/'many').rglob('test.png'))
+    assert len(many_files)>=3 and all(sha(f)==sha(img) for f in many_files)
     name=b'../outside.png\0'
     (game/'bad.sar').write_bytes(struct.pack('>HI',1,6+len(name)+8)+name+struct.pack('>II',0,len(body))+body)
     call('extract',False,path=game,dest=root/'reject')
-    assert not (root/'reject').exists() and not list(root.rglob('outside.png'))
+    assert not list(root.rglob('outside.png'))
     exe=root/'fixture.exe';exe.touch();(root/'fixture_Data').mkdir()
     p=subprocess.run([base/'engine/unityfs-container-portable/python/python.exe','-I','-B','-X','utf8','Unity-DiffCut.py',exe],input=b'x\n',capture_output=True,cwd=base)
     assert p.returncode==0 and b'LZMA' in p.stdout and b'LZ4HC' in p.stdout

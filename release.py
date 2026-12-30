@@ -30,6 +30,39 @@ archive = project / f'Diffcut-Tool-v{version}-Windows-x64.zip'
 subprocess.run([sys.executable, project / 'build.py'], check=True)
 subprocess.run(['dotnet', 'publish', str(project/'native/BlueBox.Imaging'), '-c', 'Release',
                 '-o', str(app/'bluebox')], check=True)
+# XP3-only BlueBox core: protected/encrypted XP3 static decryption, shipped as a
+# self-contained single-file exe built from native/BlueBox.Xp3 (MIT, pruned 1.2.5).
+import json, os, shutil, tempfile
+with tempfile.TemporaryDirectory(prefix='dctool-bluebox-xp3-') as temporary:
+    base = Path(temporary)
+    output = base / 'publish'
+    subprocess.run(['dotnet', 'publish', str(project / 'native' / 'BlueBox.Xp3' / 'DctCore.csproj'),
+                    '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
+                    '-p:PublishTrimmed=true', '-p:TrimMode=partial',
+                    '-p:PublishSingleFile=true', '-p:EnableCompressionInSingleFile=true',
+                    '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:DebugType=None',
+                    '-p:BaseIntermediateOutputPath=' + str(base / 'obj') + os.sep,
+                    '-p:BaseOutputPath=' + str(base / 'bin') + os.sep,
+                    '-o', str(output), '-v:q', '--nologo'], check=True)
+    built = output / 'dctool-bluebox.exe'
+    if not built.is_file():
+        raise FileNotFoundError(built)
+    target = app / 'bluebox' / 'dctool-bluebox.exe'
+    shutil.copy2(built, target)
+data = target.read_bytes()
+manifest = {
+    'version': '1.2.5-dctool',
+    'source': 'https://github.com/rsh-cyber/BlueBox main (v1.2.5) pruned to XP3-only',
+    'license': 'MIT',
+    'file': 'dctool-bluebox.exe',
+    'sha256': hashlib.sha256(data).hexdigest(),
+    'bytes': len(data),
+    'sourceFiles': len(list((project / 'native' / 'BlueBox.Xp3').glob('*.cs'))),
+    'capabilities': ['probe', 'extract'],
+    'notes': ['self-contained .NET 10, trimmed + single-file compressed',
+              'only XP3 inspect/extract paths; no desktop, semantic, sandbox or other engines'],
+}
+(app / 'bluebox' / 'deploy.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 # Keep the Unity extension with the portable Python runtime. Older installers
 # already support adding files to that runtime during a full update.
 unity_extension = ('unity_diff.py', 'unity_mount.py', 'unity_stream.py', 'UnityMount.cs',

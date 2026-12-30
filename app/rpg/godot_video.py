@@ -72,6 +72,10 @@ def copy_range(src, out, stop):
 
 
 def _rebuild(pack, target, replacements, verify_progress):
+    if pack.protected:
+        from godot_pck import _repack_encrypted
+        receipt = _repack_encrypted(pack, target, replacements, progress=verify_progress)
+        return pack.info['bytes'] - receipt['bytes']
     # Preserve the original directory order, UTF-8 padding, all unselected bytes and
     # each following entry's offset modulo 16. Only move data toward the header.
     with pack.path.open('rb') as src, target.open('xb') as out:

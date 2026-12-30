@@ -587,13 +587,14 @@ public partial class Library : Form {
             var info=Json.Deserialize<Dictionary<string,object>>(result);
             string status=info.ContainsKey("status") ? Convert.ToString(info["status"]) : "";
             string title=Path.GetFileName(full)+" · "+info["files"]+" 项";
-            if(!"standard".Equals(status)) {
+            if(!"standard".Equals(status) && !"bluebox".Equals(status)) {
                 string reason="";
                 var bridge=info.ContainsKey("bluebox") ? info["bluebox"] as Dictionary<string,object> : null;
                 if(bridge!=null && bridge.ContainsKey("error") && !String.IsNullOrEmpty(Convert.ToString(bridge["error"])))
                     reason="（"+Convert.ToString(bridge["error"])+"）";
                 Append(title+" · 受保护或非标准包，不提取。"+reason+"拖入游戏 EXE 可整包无损裁剪。");return;
             }
+            if("bluebox".Equals(status)) title+=" · 尝试 BlueBox 静态解密";
             bool encrypted=info.ContainsKey("directory_encrypted") && Convert.ToBoolean(info["directory_encrypted"]);
             if(info.ContainsKey("file_encrypted")) {
                 try { encrypted=encrypted || Convert.ToInt32(info["file_encrypted"])>0; } catch(FormatException) {}
@@ -605,7 +606,7 @@ public partial class Library : Form {
                 Append(title+" · 视频占 "+(Convert.ToInt64(info["video_bytes"])/1048576.0).ToString("N1")+" MiB");
                 if(encrypted || embedded) {
                     string why=embedded ? (encrypted ? "嵌入且加密" : "嵌入 EXE") : "加密";
-                    Append("Godot · "+why+" PCK，仅支持标准解包，不提供压缩/回封。");
+                    Append("Godot · "+why+" PCK，仅支持解包和密钥提取，不提供压缩/回封。");
                 } else {
                     var profile=storage;
                     bool hasVideo=Convert.ToInt32(info["videos"])>0;
@@ -1263,7 +1264,7 @@ public partial class Library : Form {
                         var game=ResolveDirectGame((string)cfg["root"],(string)cfg["exe"]);
                         output.WriteLine(Json.Serialize(new {game.engine,game.kind}));return 0;
                     }
-                    var allowed=godot ? new[]{"probe","list","videos","verify","extract","stage-videos","compact","compress-videos","compress-av1","compress-webp","compress-configured-video","compress-configured-audio","compress-configured-media"}
+                    var allowed=godot ? new[]{"probe","list","videos","verify","extract","stage-videos","compact","findkey","compress-videos","compress-av1","compress-webp","compress-configured-video","compress-configured-audio","compress-configured-media","repack-encrypted"}
                                       : new[]{"build","list","extract","export","probe"};
                     if(!allowed.Contains(action))throw new ArgumentException("未知操作");
                     if(godot)ApplyGodotSettings(cfg);

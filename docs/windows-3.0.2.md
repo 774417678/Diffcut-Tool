@@ -21,13 +21,13 @@
 ### 游戏兼容与处理
 - **RPG Maker**：MV/MZ 的 MTool 启动版导出增加 Android NodeWeb 适配，更新 PNG 解析及差分组件检查。缺少标准项目配置时保留无法处理的封装音频并提示。RGSS 与 MV/MZ 均接入独立差分开关。
 - **Unity**：普通压缩并行处理外部资源包，优化 LZ4HC 阶段；收益随游戏和磁盘而异。
-- **Godot（实验）**：扩展标准未加密 PCK v3/v4 的入库、去重、校验和回封，支持符合布局要求的内嵌 EXE；可排除同级工程目录。按版本与包型提供 CTEX、WebP、BCn、配音及视频处理。修复独立 PCK 缺少同名 EXE 时无法执行普通去重的问题。移除全关键帧选项，保留 Theora 帧间和 AV1。具体媒体能力受引擎和加载库版本限制。
-- **Kirikiri（实验）**：标准 XP3 与外置媒体增加独立音频、视频转码选项，默认关闭；加强条目检查与回封验证。非标准或受保护包不做逐项转码。
-- 仅描述本包随附功能。未包含外部 BlueBox 桌面后端、密钥提取及受保护包解密模块。Godot 和 Kirikiri 请先用少量副本测试，检查启动、存读档和媒体播放后再批量使用。
+- **Godot（实验）**：支持标准 PCK v3/v4 的入库、去重、校验和回封（含符合布局要求的内嵌 EXE，可排除同级工程目录）。加密目录/逐文件加密（AES-256-CFB）的独立、嵌入 EXE、PE section 与 ELF PCK 可解包与校验；`findkey` 通过目录/文件 MD5 与边界校验提取密钥（不写入真实密钥）；独立加密 PCK 支持按原加密布局 `repack-encrypted` 回封并逐项复核，嵌入包仍只读。按版本与包型提供 CTEX、WebP、BCn、配音及视频处理。修复独立 PCK 缺少同名 EXE 时无法执行普通去重的问题。移除全关键帧选项，保留 Theora 帧间和 AV1。具体媒体能力受引擎和加载库版本限制。
+- **Kirikiri（实验）**：标准 XP3 与外置媒体增加独立音频、视频转码选项，默认关闭；加强条目检查与回封验证。受保护/加密 XP3 由内置蓝匣 XP3 核心（bluebox/dctool-bluebox.exe）静态解密后逐项提取：原始 XP3 只读，导出资源经 SHA-256 校验，解包后按标准 XP3 回封；未收录的 Hxv4 变体返回 profile-unverified，需完整蓝匣桌面端加密沙箱。
+- 仅描述本包随附功能。包内已包含受保护 XP3 解密核心（BlueBox XP3-only）、Godot PCK 密钥提取与加密包解包/回封；完整 BlueBox 桌面端与多引擎 CLI 不随包分发，可用 --bluebox-backend 接入外部完整版 1.2.5（capabilities/scan/decode/extract）。Godot 和 Kirikiri 请先用少量副本测试，检查启动、存读档和媒体播放后再批量使用。
 
 ### 便携组件与修订
-- **蓝匣便携组件**：集成 [rsh-cyber/BlueBox](https://github.com/rsh-cyber/BlueBox) [v1.2.5](https://github.com/rsh-cyber/BlueBox/tree/v1.2.5) 的标准格式源码，随包带运行时，无需安装外部蓝匣。恢复命令行后端入口，支持标准 NScripter SAR/NSA/NS2 归档扫描与提取、TLG5/6 转 PNG，以及 PNG 检查、zlib 解压。图像分类快捷键仍为 Ctrl+Shift+B。详见包内 bluebox/BACKEND.md。
-- **范围**：这是标准格式组件，不是完整蓝匣桌面版或完整多引擎 CLI，不含密钥提取、受保护包解密和沙箱。仅处理所选目录顶层的上述归档，不把归档检查当成整作兼容性验证。
+- **蓝匣便携组件**：集成 [rsh-cyber/BlueBox](https://github.com/rsh-cyber/BlueBox) [v1.2.5](https://github.com/rsh-cyber/BlueBox/tree/v1.2.5) 的源码：标准格式组件（NScripter SAR/NSA/NS2 扫描与提取、TLG5/6 转 PNG、PNG 检查、zlib 解压）保留在 native/BlueBox.Imaging；受保护/加密 XP3 的静态解密核心裁剪为 XP3-only（41 个 C# 文件 + 5 个配置资源，native/BlueBox.Xp3），由 release.py 用 .NET 10 发布为自包含单文件 bluebox/dctool-bluebox.exe。图像分类快捷键仍为 Ctrl+Shift+B。详见包内 bluebox/README.txt。
+- **范围**：包内不含完整蓝匣桌面端、WPF、加密沙箱共解、语义/翻译模型与完整多引擎 CLI；多引擎提取/解码通过可选的 --bluebox-backend 适配器调用外部完整 BlueBox 1.2.5 CLI（环境变量 DCTOOL_BLUEBOX_CLI、bluebox/full/bluebox-cli.exe 或 bluebox/backend.local.json），支持 capabilities/scan/decode/extract，不接管原生队列与回封。详见包内 bluebox/BACKEND.md。
 - **Unity**：恢复 Unity-DiffCut.cmd 拖放入口，可选择 LZ4HC、LZMA、还原或按需运行；修正独立入口未显式传入差分选项的问题。按需运行仍需要 WinFsp。
 - **Godot**：补上 Theora 帧间编码器，保留独立 FFmpeg/FFprobe 探测与复核。增加组件清单、来源、许可证和升级检查。
 - **更新**：修正可选助手 DLL 下载地址，完整更新会校验新增程序项。程序内检查更新后，确认安装才会替换本机程序。

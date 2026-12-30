@@ -5,6 +5,10 @@ import contextlib, hashlib, json, os, re, shutil, struct, subprocess, sys, tempf
 import lz4.block as lz
 import nw_runtime as nw
 from xp3 import layout, inspect_archive as _xp3_inspect, extract as _xp3_extract, safe_name, SIG
+try:
+    import bluebox_xp3
+except ImportError:
+    bluebox_xp3 = None
 
 STORE = '.diffcut-kiri'
 BLOCK = 4 << 20
@@ -15,15 +19,36 @@ MAX_FILE = 64 << 30
 def log(s): print(s, flush=True)
 
 
+def _bluebox_ready():
+    return bluebox_xp3 is not None and bluebox_xp3.available()
+
+
 def inspect_archive(path, entries=True):
+    """Strict local reader first; fall back to the bundled BlueBox XP3 core."""
     stats = _xp3_inspect(path, entries)
+    origin = int(stats.get('offset') or 0)
+    if stats.get('status') in ('protected', 'unsupported') and _bluebox_ready():
+        info = bluebox_xp3.probe(path, origin)
+        stats['bluebox'] = info
+        if info.get('readable'):
+            stats['status'] = 'bluebox'
+            if entries:
+                stats['entries'] = bluebox_xp3.list_entries(path, origin)
     return stats
 
 
 def extract(path, dest):
+    """Extract a standard XP3 locally, or let BlueBox decrypt a protected one."""
     path = Path(path); dest = Path(dest); nw.directory(dest.parent)
     if os.path.lexists(dest): raise FileExistsError(dest)
     stats = _xp3_inspect(path, entries=False)
+    origin = int(stats.get('offset') or 0)
+    if stats.get('status') in ('protected', 'unsupported') and _bluebox_ready():
+        info = bluebox_xp3.probe(path, origin)
+        if info.get('readable'):
+            return bluebox_xp3.extract(path, dest, origin)
+        raise ValueError('受保护或非标准 XP3，蓝匣静态配置未能读取：' +
+                         (info.get('error') or stats.get('status', '')))
     if stats.get('status') != 'standard':
         raise ValueError('不提取受保护或扩展格式的 XP3：' + str(stats.get('status')))
     return _xp3_extract(path, dest)
@@ -164,8 +189,8 @@ def build(root,dest,exe,workers=5,delta=True,pimg=True,level=0,audio=False,video
             from kiri_media import prepare
             log('Kirikiri · 有损转码，仅修改输出副本，独立导出保留转码版。')
             replacements,media=prepare(root,files,Path(tmp),audio,video,workers,use_delta=delta)
-            log('Kirikiri · 采用音频 %d 段，视频 %d 段，回封 %d 个标准 XP3，节省 %.2f MiB' %
-                (media['audio'],media['video'],media['archives'],media['saved']/1048576))
+            log('Kirikiri · 采用音频 %d 段，视频 %d 段，受保护包解密 %d 个，回封 %d 个标准 XP3，节省 %.2f MiB' %
+                (media['audio'],media['video'],media.get('protected',0),media['archives'],media['saved']/1048576))
             for why,count in media['notes'].items():log('Kirikiri · 保留原件 %d 项 · %s'%(count,why))
         preserved=set((media or {}).get('preserved',[]))
         for directory in root.rglob('*'):

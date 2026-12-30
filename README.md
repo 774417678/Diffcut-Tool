@@ -6,7 +6,7 @@ Diffcut Tool（DT）是一个 Windows 游戏库和独立副本生成工具。它
 
 [下载 Windows x64（v3.0.2）](https://github.com/774417678/Diffcut-Tool/releases/tag/v3.0.2) · [更新说明](docs/windows-3.0.2.md) · [配套 Android 0.7.3](docs/android-0.7.3.md)
 
-感谢 [rsh-cyber/BlueBox（蓝匣）](https://github.com/rsh-cyber/BlueBox)。本版使用其标准 NScripter 归档和 TLG 图像组件，不是完整桌面版。见 [便携接口](app/bluebox/BACKEND.md) 和 [第三方声明](THIRD_PARTY_NOTICES.md)。兼容的旧版客户端可检查正式通道。
+感谢 [rsh-cyber/BlueBox（蓝匣）](https://github.com/rsh-cyber/BlueBox)。仓库随附其标准 NScripter/TLG 组件（native/BlueBox.Imaging）、裁剪的 XP3-only 解密核心（native/BlueBox.Xp3，受保护/加密 XP3 静态解密）与可选多引擎后端适配器（--bluebox-backend，需自备完整 BlueBox 1.2.5 CLI）。不是完整桌面版，见 [便携接口](app/bluebox/BACKEND.md)、[XP3 核心说明](app/bluebox/README.txt) 和 [第三方声明](THIRD_PARTY_NOTICES.md)。兼容的旧版客户端可检查正式通道。
 
 ## 下载与使用
 
@@ -78,6 +78,8 @@ Windows x64，需要 .NET Framework 4.8。从 v2.8.1 可用启动器的完整包
 | RPG Maker MZ（Windows/NW.js） | 标准网页根结构的游戏可生成原文件名图片差分，覆盖受支持的 `.png`、`.png_`。不保证所有插件兼容。 |
 | Unity（Windows 桌面） | 对符合 [unityfs-container](https://github.com/774417678/unityfs-container) 输入要求的松散 `_Data` 构建进行 UnityFS 重打包；默认 LZMA。可选 Crunch 会重编码松散纹理，有损。可勾选「一并打包 Bundle」无损重压缩已有主容器与外部 Bundle。 |
 | RPG Maker XP / VX Ace 及其他普通 Windows 游戏 | 可以原样入库并使用原 EXE 启动，不支持生成当前的 MV/MZ 图片差分。已存在且自带启动器的旧 RVF 副本保留启动路由。 |
+| Godot（实验） | 标准 PCK v3/v4（含内嵌 EXE）的解包、去重、校验与回封；加密目录/逐文件加密 PCK 支持 findkey 密钥提取、解包与按原布局重加密回封。媒体处理受引擎和加载库版本限制。 |
+| Kirikiri（实验） | 标准 XP3 与外置媒体；受保护/加密 XP3 由内置 BlueBox XP3 核心静态解密后逐项提取（未知 Hxv4 变体需完整蓝匣加密沙箱）。 |
 
 ## 公共 NW.js（测试）
 
