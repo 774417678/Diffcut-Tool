@@ -11,7 +11,7 @@ internal static class UpdateCheck {
     const string Endpoint = "https://api.github.com/repos/" + Repo + "/releases/latest";
     internal const string ReleasePage = "https://github.com/" + Repo + "/releases/latest";
     // The assembly's fourth component is a build revision, not part of a release tag.
-    internal const string Display = "3.0.2demo";
+    internal const string Display = "3.0.3demo";
     internal static readonly Version Current = new Version(typeof(UpdateCheck).Assembly.GetName().Version.ToString(3));
 
     internal static Version ParseStable(string json) {
