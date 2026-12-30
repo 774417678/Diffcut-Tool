@@ -12,9 +12,9 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("3.0.1.1")]
-[assembly: AssemblyFileVersion("3.0.1.1")]
-[assembly: AssemblyInformationalVersion("3.0.1demo")]
+[assembly: AssemblyVersion("3.0.2.1")]
+[assembly: AssemblyFileVersion("3.0.2.1")]
+[assembly: AssemblyInformationalVersion("3.0.2demo")]
 public class Game {
  public string exe,name,engine,kind;
  public long OriginalBytes {get;private set;}
