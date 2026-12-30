@@ -12,7 +12,8 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("3.0.1.0")]
+[assembly: AssemblyVersion("3.0.1.1")]
+[assembly: AssemblyFileVersion("3.0.1.1")]
 [assembly: AssemblyInformationalVersion("3.0.1demo")]
 public class Game {
  public string exe,name,engine,kind;
@@ -1232,6 +1233,21 @@ public partial class Library : Form {
             using(var input=new StreamReader(Console.OpenStandardInput(),Encoding.UTF8)) {
                 try { return new BlueBoxIndex().Run(input.ReadLine(),input.ReadLine())>0?0:1; }
                 catch(Exception ex) { Console.Error.WriteLine(ex.Message); return 2; }
+            }
+        }
+        if(args.Length==1 && args[0]=="--bluebox-backend") {
+            using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false))) {
+                string reply=null;
+                try {
+                    var request=new StreamReader(Console.OpenStandardInput(),Encoding.UTF8).ReadLine();
+                    var cfg=Json.Deserialize<Dictionary<string,object>>(request);
+                    RunWorker("rpg/bluebox_backend.py",cfg,line=>reply=line).GetAwaiter().GetResult();
+                    if(String.IsNullOrEmpty(reply))throw new IOException("蓝匣后端没有返回结果");
+                    output.WriteLine(reply); return 0;
+                } catch(Exception ex) {
+                    output.WriteLine(reply!=null && reply.StartsWith("{",StringComparison.Ordinal) ? reply : Json.Serialize(new {protocol=1,ok=false,error=ex.Message}));
+                    return 1;
+                }
             }
         }
         if(args.Length==1 && (args[0]=="--kiri" || args[0]=="--godot")) {

@@ -25,7 +25,19 @@ ALLOWED = {EXE, 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'unity.py', 'u
                                'translation.py', 'translation-bridge.js', 'delta-bridge.js', 'cgt-png-native.node',
                                'canvas_codec.py', 'image_storage.py', 'kirikiri.py', 'xp3.py', 'video_compression.py', 'mtool-bridge.js', 'libwebpdecoder.dll', 'libwebp-COPYING.txt', 'godot_pck.py', 'godot_av1.py', 'godot_video.py', 'godot_voice.py', 'godot_webp.py')} | {
     'rpg/dct-godot/' + name for name in ('dct.gdextension', 'dctgodot.dll', 'dav1d.dll', 'deflate.dll', 'THIRD-PARTY.txt')}
-EXTRA = {
+PORTABLE = {
+    'Unity-DiffCut.py',
+    'Unity-DiffCut.cmd',
+    'bluebox/BlueBox.Imaging.exe',
+    'bluebox/LICENSE.txt',
+    'bluebox/BACKEND.md',
+    'bluebox/dotnet-LICENSE.TXT',
+    'bluebox/dotnet-THIRD-PARTY-NOTICES.TXT',
+    'tools/theora/ffmpeg.exe',
+    'tools/theora/GPL-3.0.txt'
+}
+EXTRA = PORTABLE | {
+    'rpg/bluebox_backend.py',
     'rpg/godot_gpu.py',
     'rpg/godot_lab.py',
     'rpg/godot_mp3_native.py',

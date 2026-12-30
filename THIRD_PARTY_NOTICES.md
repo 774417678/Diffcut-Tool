@@ -12,3 +12,21 @@ Diffcut Tool 的非商业许可仅约束本项目原创部分。以下组件及�
 | [Crunch](https://github.com/Unity-Technologies/crunch)（`unity` 分支） | 可选 Crunch 重编码工具，原样分发，zlib 许可。 | `app/engine/unityfs-container-portable/crunch/license.txt`、`licenses/crunch-Zlib.txt` |
 
 上表路径相对于源码仓库；便携包的布局省略 `app/` 前缀。保留原始许可、版权声明与随附第三方声明。便携包不分发游戏、游戏素材、存档、Unity/NW.js 游戏运行时或 FMOD 私有库。Windows 自带或单独安装的 .NET Framework 不随包再分发。
+
+## 蓝匣 / BlueBox
+
+[BlueBox](https://github.com/rsh-cyber/BlueBox) v1.2.5, commit 941d12324647a09634ec32a778517d0c06224a7d.
+Copyright (c) 2026 rsh-cyber and BlueBox Contributors. MIT license: bluebox/LICENSE.txt.
+This build adapts the TLG image reader (without desktop preview), PNG encoder,
+NScripter archive reader, BurikoBits bit reader and Bzip2Payload in a separate
+DCTool standard-format helper. The complete BlueBox product is not bundled.
+The self-contained .NET 10 runtime license and notices are under bluebox/dotnet-*.
+
+## FFmpeg • dedicated Theora encoder
+
+tools/theora/ffmpeg.exe: FFmpeg 9.0.2 essentials build, unmodified executable from
+imageio-ffmpeg (Gyan). Copyright the FFmpeg developers. GPL version 3, see
+tools/theora/GPL-3.0.txt. [FFmpeg sources](https://ffmpeg.org/download.html)
+· [Windows build information](https://www.gyan.dev/ffmpeg/builds/)
+· [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg).
+This program is run as a separate process only for the inter-frame Theora mode.

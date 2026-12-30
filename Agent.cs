@@ -577,7 +577,7 @@ internal sealed class AgentIcon : IDisposable {
             var local=File.ReadAllBytes(path);
             if(Matches(local,digest))return local;
         }
-        string url="https://github.com/"+UpdateCheck.Repo+"/releases/download/v"+UpdateCheck.Display+"/Diffcut.Agent.dll";
+        string url="https://github.com/"+UpdateCheck.Repo+"/releases/download/v"+UpdateCheck.Current+"/Diffcut.Agent.dll";
         using(var client=new System.Net.Http.HttpClient(new System.Net.Http.HttpClientHandler {
             UseCookies=false,SslProtocols=System.Security.Authentication.SslProtocols.Tls12})) {
             client.Timeout=TimeSpan.FromSeconds(45);
