@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -841,20 +842,24 @@ def patch_assets(data, nodes, layout, out_dir):
 
 
 # ---------------------------------------------------------------- 主流程
-def estimate(nodes):
+def estimate(nodes, workers=6):
     lz4 = _lz4()
-    total = packed = 0
-    for name, src, flag in nodes:
-        size = src.stat().st_size
-        take = min(size, 48 * 1024 * 1024)
-        with src.open('rb') as f:
-            f.seek((size - take) // 2 // BLOCK * BLOCK)
-            sample = f.read(take)
-        n = sum(len(lz4.compress(sample[i:i + BLOCK], mode='high_compression',
-                                       compression=9, store_size=False))
-                for i in range(0, len(sample), BLOCK))
-        total += size
-        packed += size * n / max(1, len(sample))
+
+    def encoded_size(part):
+        return len(lz4.compress(part, mode='high_compression', compression=9, store_size=False))
+
+    packed = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for name, src, flag in nodes:
+            size = src.stat().st_size
+            take = min(size, 48 * 1024 * 1024)
+            with src.open('rb') as f:
+                f.seek((size - take) // 2 // BLOCK * BLOCK)
+                sample = memoryview(f.read(take))
+            # Limit queued views to one sample (at most 384 blocks).
+            parts = (sample[i:i + BLOCK] for i in range(0, len(sample), BLOCK))
+            n = sum(pool.map(encoded_size, parts))
+            packed += size * n / max(1, len(sample))
     return int(packed)
 
 
@@ -1100,7 +1105,7 @@ def encode_bundle_part(part, codec, flags):
     return struct.pack('>IIH', len(part), len(blob), mode | (flags & 64)), blob
 
 
-def scan_bundle(path, output=None, codec='lz4hc', *, block_pool=None):
+def scan_bundle(path, output=None, codec='lz4hc', *, block_pool=None, on_encoded=None):
     # CRC includes padding and all streams; verify both the content and node table.
     crc, digest, entries = 0, hashlib.sha256(), []
     lz4 = _lz4()
@@ -1112,6 +1117,8 @@ def scan_bundle(path, output=None, codec='lz4hc', *, block_pool=None):
             entry, blob = result
             entries.append(entry)
             tmp.write(blob)
+            if on_encoded is not None:
+                on_encoded(struct.unpack_from('>I', entry)[0])
 
         previous = b''
         for u,c,k in blocks:
@@ -1224,12 +1231,27 @@ def process_bundles(data, codec, *, delta_sizes=None, block_pool=None, prefer_de
                 continue
         tasks.append((path, owner, record))
 
+    # pool.map commits results in catalogue order. Report completed blocks
+    # separately so a single large first file cannot hide other workers.
+    progress_lock = threading.Lock()
+    last_report = time.monotonic()
+    encoded = 0
+
+    def on_encoded(size):
+        nonlocal encoded, last_report
+        with progress_lock:
+            encoded += size
+            now = time.monotonic()
+            if now - last_report >= 2:
+                last_report = now
+                hr('  外部 Bundle 试压中：已编码 %s 原始数据' % human(encoded))
+
     def build(task):
         path, owner, record = task
         with tempfile.TemporaryDirectory(dir=path.parent, prefix='.bundle-') as tmp:
             dest = Path(tmp) / 'new'
             try:
-                decoded = scan_bundle(path, dest, codec, block_pool=block_pool)
+                decoded = scan_bundle(path, dest, codec, block_pool=block_pool, on_encoded=on_encoded)
                 if record and decoded[0] != record[1]:
                     return '原包 CRC 与目录不符'
                 if not fast_load and dest.stat().st_size >= path.stat().st_size:
@@ -1409,15 +1431,16 @@ def repack_existing(root, data, args):
     target = stage / src.relative_to(root)
     shutil.copytree(root, stage, dirs_exist_ok=True,
                     ignore=lambda folder, names: [src.name] if Path(folder) == data else [])
-    try:
-        decoded = scan_bundle(src, target, codec)
-    except PreserveHIDC as exc:
-        hr(str(exc), src.name)
-        shutil.copy2(src, target)
-        require(digest_file(src) == digest_file(target), '主容器复制失败')
-    else:
-        require(scan_bundle(target) == decoded, '主容器回读失败')
-    stats = process_bundles(target.parent, codec)
+    with ThreadPoolExecutor(max_workers=args.threads) as pool:
+        try:
+            decoded = scan_bundle(src, target, codec, block_pool=pool)
+        except PreserveHIDC as exc:
+            hr(str(exc), src.name)
+            shutil.copy2(src, target)
+            require(digest_file(src) == digest_file(target), '主容器复制失败')
+        else:
+            require(scan_bundle(target) == decoded, '主容器回读失败')
+        stats = process_bundles(target.parent, codec, block_pool=pool)
     update_pack_info(stage, root, dest, codec, stats)
     publish_stage(stage, dest)
     hr('主容器重新打包完成：%s → %s' % (human(src.stat().st_size), human((dest / src.relative_to(root)).stat().st_size)))
@@ -1431,7 +1454,7 @@ def main():
     ap.add_argument('--dest', help='独立的成品目录')
     ap.add_argument('--crunch', action='store_true', help='额外做 Crunch 纹理重编码（有损、功耗上升）')
     ap.add_argument('--quality', type=int, default=255, help='Crunch 质量，默认 255')
-    ap.add_argument('--threads', type=int, default=6, help='Crunch 并行数，默认 6')
+    ap.add_argument('--threads', type=int, choices=range(1, 17), default=6, help='容器、Bundle 和 Crunch 编码线程数，默认 6')
     ap.add_argument('--limit', type=int, default=0, help='只处理前 N 张纹理（试跑用）')
     ap.add_argument('--lzma', action='store_true',
                    help='容器块改用 LZMA（体积更小，但解码更吃 CPU、加载更慢、功耗更高）')
@@ -1492,7 +1515,7 @@ def main():
              and p not in {n[1] for n in nodes}
              and p.suffix.lower() not in ARCHIVES]
     src_total = sum(p.stat().st_size for p in other) + sum(n[1].stat().st_size for n in nodes)
-    est = estimate(nodes) + sum(p.stat().st_size for p in other)
+    est = estimate(nodes, workers=args.threads) + sum(p.stat().st_size for p in other)
 
     hr('可打包节点 : %d 个（序列化 %d，资源流 %d）'
        % (len(nodes), sum(1 for n in nodes if n[2] == 4), len(streams)))
@@ -1591,7 +1614,7 @@ def main():
         if not args.loose:
             hr('生成 %s 主容器 data.unity3d…' % ('LZMA' if args.lzma else 'LZ4HC'))
             build_bundle(bundle_nodes, stage / data.name / 'data.unity3d', version,
-                         codec='lzma' if args.lzma else 'lz4hc')
+                         codec='lzma' if args.lzma else 'lz4hc', workers=args.threads)
             hr('校验归档…')
             verify_bundle(stage / data.name / 'data.unity3d', bundle_nodes)
             hr('  全部节点解压后与源文件逐字节一致')
@@ -1604,10 +1627,12 @@ def main():
                  'nodes': len(nodes), 'copied': copied,
                  'unity_version': None if args.loose else version,
                  'unityfs_version': None if args.loose else bundle_format(version),
-                 'source_bytes': src_total,
-                 'seconds': round(time.perf_counter() - start, 1)}
+                 'source_bytes': src_total}
         if args.with_bundles:
-            stats['bundles'] = process_bundles(stage / data.name, stats['container_codec'])
+            # All file readers share one bounded encoder pool, never one per file.
+            with ThreadPoolExecutor(max_workers=args.threads) as pool:
+                stats['bundles'] = process_bundles(stage / data.name, stats['container_codec'], block_pool=pool)
+        stats['seconds'] = round(time.perf_counter() - start, 1)
         out_files = [p for p in stage.rglob('*') if p.is_file()]
         stats['output_bytes'] = sum(p.stat().st_size for p in out_files)
         stats['files'] = len(out_files)

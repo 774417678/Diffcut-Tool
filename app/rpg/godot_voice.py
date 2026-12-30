@@ -1,8 +1,7 @@
-"""Conservative Godot 4.7 mono voice adapter for the existing DCO1 loader."""
+"""Conservative Godot structural mono voice adapter for the existing DCO1 loader."""
 import hashlib, json, re, shutil, struct, subprocess, zlib
 from concurrent.futures import ThreadPoolExecutor
 from delta import ff_audio, verify_opus, vorbis_info
-from godot_pck import exact
 
 REV=bytes(int(f'{i:08b}'[::-1],2) for i in range(256))
 U=struct.Struct('<I')
@@ -21,9 +20,12 @@ def ogg_page(seq,total,granule,segments,data):
 def vorbis_resource(b):
     # Accept just the observed two-object RSRC v6 layout. Additional properties
     # (loop, beats, scripts etc.) change the trailer and are left untouched.
-    require(b.startswith(b'RSRC'+struct.pack('<6I',0,0,4,7,6,21)+b'AudioStreamOggVorbis\0'))
-    require(b[420:454]==U.pack(18)+b'OggPacketSequence\0'+struct.pack('<III',4,2,30))
-    pos=454
+    # Match actual serialization, not a release number or a fixed UID length.
+    require(b[:12]==b'RSRC'+bytes(8) and b[24:49]==U.pack(21)+b'AudioStreamOggVorbis\0')
+    marker=U.pack(18)+b'OggPacketSequence\0'+struct.pack('<III',4,2,30)
+    start=b.find(marker,49,16384)
+    require(start>=57)
+    pos=start+len(marker)
     def num():
         nonlocal pos
         x=U.unpack_from(b,pos)[0];pos+=4
@@ -44,7 +46,7 @@ def vorbis_resource(b):
     require((num(),num(),num())==(3,48,pages))
     gp=struct.unpack_from('<%dQ'%pages,b,pos);pos+=8*pages
     require(gp[:2]==(0,0) and 0<gp[-1]<=48000*120 and tuple(sorted(gp))==gp)
-    require(pos+20==struct.unpack_from('<Q',b,412)[0])
+    require(pos+20==struct.unpack_from('<Q',b,start-8)[0])
     trailer=(struct.pack('<IIfIII',4,4,48000,5,1,21)+b'AudioStreamOggVorbis\0'
         +struct.pack('<10I',3,6,24,2,0,10,26,1,5,8)+b'encoder\0'
         +struct.pack('<II',5,11)+b'libsndfile\0'+struct.pack('<II',5,1)+b'RSRC')
@@ -75,25 +77,40 @@ def dco(data,n):
     require((count-3)*960<n+delay<=(count-2)*960)
     return output
 
+def discover(pack):
+    # Only consider remapped Vorbis streams. Exclude explicit non-speech roles.
+    candidates={}
+    excluded=set()
+    typed=set()
+    # A WAV resource cannot be assigned to an AudioStreamOggVorbis export.
+    # Conservatively retain every Vorbis stream in a scene with a concrete type.
+    with pack.path.open('rb') as f:
+        for e in pack.entries:
+            if e.name.lower().endswith(('.tscn','.tres','.scn','.res')) and e.size<=64<<20:
+                data=pack.read_bytes(f,e)
+                if b'AudioStreamOggVorbis' in data:
+                    typed.update(n.decode('utf8','replace') for n in re.findall(rb'res://([^"\x00\r\n]+?\.ogg)(?=["\x00])',data,re.I))
+    with pack.path.open('rb') as f:
+        pack.check(f)
+        for e in pack.entries:
+            if not e.name.lower().endswith('.import') or e.size>65536:continue
+            refs=re.findall(rb'(?m)^path(?:\.[\w-]+)?="res://([^"\r\n]+\.oggvorbisstr)"',pack.read_bytes(f,e))
+            if len(refs)!=1:continue
+            item=pack.by_name.get(refs[0].decode('utf8','replace'))
+            if not item or not 4096<=item.size<=4<<20:continue
+            if e.name[:-7] in typed or re.search(r'(?:^|[/_. -])(?:loops?|bgm|music|sfx|effects?|ambience|ost|se|音效|音乐)(?:$|[/_. -])',e.name,re.I):
+                excluded.add(item.name)
+            else:candidates[item.name]=item
+    for name in excluded:candidates.pop(name,None)
+    return candidates
+
 def encode_voices(pack,output,names,workers,progress,rate,ff,cache):
     if type(rate)!=int or not 24<=rate<=128:raise ValueError('配音码率仅支持 24–128 kbps')
     if names is not None and (not isinstance(names,list) or not names or len(names)!=len(set(names))):
         raise ValueError('需要不重复的配音资源清单')
-    def payload(f,e):
-        f.seek(e.offset);b=exact(f,e.size)
-        if hashlib.md5(b).hexdigest()!=e.md5:raise ValueError('配音资源校验失败')
-        return b
-    candidates={}
-    with pack.path.open('rb') as f:
-        pack.check(f)
-        for e in pack.entries:
-            if not (e.name.startswith('assets/voice/') and e.name.endswith('.ogg.import') and e.size<=4096):continue
-            if "loop" in e.name.casefold():continue
-            ref=re.findall(rb'(?m)^path="res://(\.godot/imported/[^"\r\n]+\.oggvorbisstr)"',payload(f,e))
-            if len(ref)!=1:continue
-            item=pack.by_name.get(ref[0].decode('utf8','replace'))
-            if item and 4096<=item.size<=4<<20:candidates[item.name]=item
-    if names is not None and not set(names)<=candidates.keys():raise ValueError('仅支持已映射的 assets/voice 配音')
+    payload = pack.read_bytes
+    candidates=discover(pack)
+    if names is not None and not set(names)<=candidates.keys():raise ValueError('仅支持已映射的 单声道 Vorbis 配音')
     rows=sorted((candidates[x] for x in (names or candidates)),key=lambda e:-e.size)
     if shutil.disk_usage(output.parent).free<pack.info['bytes']+sum(e.size for e in rows)+(256<<20):
         raise OSError('没有足够空间生成配音副本')

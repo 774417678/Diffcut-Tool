@@ -67,7 +67,7 @@ public partial class Library {
             exe=Path.Combine(root.FullName,entry);
         }
         if(exe==null || !File.Exists(exe) || Linked(exe))throw new IOException("没有找到可用的游戏入口："+root.FullName);
-        if(Paths.Equals(exe,Application.ExecutablePath))throw new IOException("当前目录是工具目录，不是游戏目录。");
+        if(Paths.Equals(exe,LanHost.Original))throw new IOException("当前目录是工具目录，不是游戏目录。");
         return Game.Read(exe);
     }
 
@@ -96,7 +96,7 @@ public partial class Library {
         var game=list.SelectedItem as Game;
         if(game==null || !shortcut.Enabled)return;
         if(!InsideLibrary(game.Root))throw new IOException("游戏目录已变化，请重新选择。");
-        string path=WriteLaunchShortcut(game,Application.ExecutablePath);
+        string path=WriteLaunchShortcut(game,LanHost.Original);
         Append("已生成快捷启动方式  "+path);
         MessageBox.Show(this,"已保存到游戏目录："+Path.GetFileName(path)+"\r\n\r\n双击即可启动游戏，不打开游戏库窗口。可以单独移动脚本；移动游戏时请将脚本一起移动。若移动工具，或分别移动了游戏和脚本，请重新生成。",Text,MessageBoxButtons.OK,MessageBoxIcon.Information);
     }

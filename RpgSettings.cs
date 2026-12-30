@@ -49,7 +49,7 @@ internal sealed partial class SettingsDialog {
         Action<string,int> title=(s,y)=>Ink.Write(g,s,section,new Rectangle(19,y,460,34),ink.Violet);
         Action<string,int> row=(s,y)=>Ink.Write(g,s,Font,new Rectangle(19,y,230,39),ink.Text);
         Action<string,int> note=(s,y)=>Ink.Write(g,s,small,new Rectangle(19,y,460,25),ink.Muted);
-        title("图片存储",0);
+        title(rpgDiffcut.Checked?"图片存储  ·  差分开启":"图片存储  ·  独立图片",0);
         row("图像格式",42);
         row("WebP 压缩级别  ·  0–6",88);
         row("图像质量  ·  0–100",134);

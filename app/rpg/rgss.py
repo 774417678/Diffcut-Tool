@@ -58,7 +58,7 @@ def optimize_png(original):
     return original[:start]+len(packed).to_bytes(4,'big')+body+zlib.crc32(body).to_bytes(4,'big')+original[pos:]
 
 
-def build(root, engine, dest, exe, workers, level):
+def build(root, engine, dest, exe, workers, level, diffcut=True):
     import delta
     import pixels
     import codec
@@ -93,7 +93,7 @@ def build(root, engine, dest, exe, workers, level):
         pairs = {}
         with ThreadPoolExecutor(workers) as pool:
             for group in groups.values():
-                if len(group)>1:
+                if diffcut and len(group)>1:
                     pairs.update(delta.plan(sorted(group), pool))
 
         def pack(path):

@@ -4,7 +4,7 @@ import concurrent.futures as cf
 import contextlib, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, time
 import lz4.block as lz
 import nw_runtime as nw
-from xp3 import layout, inspect_archive, extract, safe_name, SIG
+from xp3 import layout, inspect_archive as _xp3_inspect, extract as _xp3_extract, safe_name, SIG
 
 STORE = '.diffcut-kiri'
 BLOCK = 4 << 20
@@ -13,6 +13,20 @@ MAX_FILE = 64 << 30
 
 
 def log(s): print(s, flush=True)
+
+
+def inspect_archive(path, entries=True):
+    stats = _xp3_inspect(path, entries)
+    return stats
+
+
+def extract(path, dest):
+    path = Path(path); dest = Path(dest); nw.directory(dest.parent)
+    if os.path.lexists(dest): raise FileExistsError(dest)
+    stats = _xp3_inspect(path, entries=False)
+    if stats.get('status') != 'standard':
+        raise ValueError('不提取受保护或扩展格式的 XP3：' + str(stats.get('status')))
+    return _xp3_extract(path, dest)
 
 
 def psb_ranges(f, size):
@@ -66,7 +80,7 @@ def encode(p,target,delta=True,level=0):
                 if not raw: raise IOError('source changed')
                 digest.update(raw)
                 if not xp3 and cuts and raw.startswith((b'TLG0.0',b'TLG5.0',b'TLG6.0')):layers+=1
-                key=hashlib.sha256(raw).digest() if cuts else None
+                key=hashlib.sha256(raw).digest() if delta and cuts else None
                 if key in seen:
                     out.write(struct.pack('<IIQ',len(raw),0,seen[key]));repeated+=len(raw);continue
                 buf=compress(raw)
@@ -135,8 +149,8 @@ def destination(root,dest):
     return dest.resolve()
 
 
-def build(root,dest,exe,workers=5,delta=True,pimg=True,level=0):
-    if type(delta)!=bool or type(pimg)!=bool or type(level)!=int or (level!=0 and not 3<=level<=12):
+def build(root,dest,exe,workers=5,delta=True,pimg=True,level=0,audio=False,video=False):
+    if type(audio)!=bool or type(video)!=bool or type(delta)!=bool or type(pimg)!=bool or type(level)!=int or (level!=0 and not 3<=level<=12):
         raise ValueError('Kirikiri 选项无效')
     suffixes=('.xp3','.pimg') if pimg else ('.xp3',)
     root=Path(root);valid_entry(root,exe);root=root.resolve();dest=destination(root,dest)
@@ -145,10 +159,24 @@ def build(root,dest,exe,workers=5,delta=True,pimg=True,level=0):
     start=time.monotonic(); before=sum(p.stat().st_size for p in files)
     with tempfile.TemporaryDirectory(dir=dest.parent,prefix='.dt-kiri-') as tmp:
         stage=Path(tmp)/'out'; store=stage/STORE; store.mkdir(parents=True)
+        replacements={};media=None
+        if audio or video:
+            from kiri_media import prepare
+            log('Kirikiri · 有损转码，仅修改输出副本，独立导出保留转码版。')
+            replacements,media=prepare(root,files,Path(tmp),audio,video,workers,use_delta=delta)
+            log('Kirikiri · 采用音频 %d 段，视频 %d 段，回封 %d 个标准 XP3，节省 %.2f MiB' %
+                (media['audio'],media['video'],media['archives'],media['saved']/1048576))
+            for why,count in media['notes'].items():log('Kirikiri · 保留原件 %d 项 · %s'%(count,why))
+        preserved=set((media or {}).get('preserved',[]))
         for directory in root.rglob('*'):
             if directory.is_dir(): (stage/directory.relative_to(root)).mkdir(exist_ok=True,parents=True)
         def process(pair):
-            i,p=pair; rel=p.relative_to(root); size=p.stat().st_size
+            i,p=pair; rel=p.relative_to(root)
+            if rel.as_posix() in preserved:
+                shutil.copy2(p,stage/rel)
+                if nw.digest(stage/rel)!=nw.digest(p): raise ValueError('保留原包校验失败')
+                return None
+            p=replacements.get(p,p); size=p.stat().st_size
             if p.suffix.lower() not in suffixes or not 0<size<=MAX_FILE:
                 shutil.copy2(p,stage/rel);return None
             name=safe_name(rel.as_posix()); blob=store/(str(i)+'.tmp')
@@ -159,19 +187,28 @@ def build(root,dest,exe,workers=5,delta=True,pimg=True,level=0):
         groups={};rows=[];dup=repeat=layers=0
         with cf.ThreadPoolExecutor(max(1,min(workers,8))) as pool:
             for item in pool.map(process,enumerate(files)):
-                if item:groups.setdefault(item[0]['sha'],[]).append(item)
+                if item:
+                    row=item[0]
+                    key=row['sha']
+                    if not delta and key in groups:
+                        # Keep separate physical copies even for identical full archives.
+                        key=hashlib.sha256(b'file:'+row['path'].encode('utf8')).hexdigest()
+                        row['blob']=key
+                    groups.setdefault(key,[]).append(item)
         for sha,items in groups.items():
             row,blob,rep,num=items[0];size=row['size'];packed=blob.stat().st_size
             if len(items)==1 and size-packed<max(1024,size//100):
-                blob.unlink();shutil.copy2(root/row['path'],stage/row['path'])
-                if nw.digest(stage/row['path'])!=sha: raise ValueError('原样复制校验失败')
+                blob.unlink();original=root/row['path']
+                shutil.copy2(replacements.get(original,original),stage/row['path'])
+                if nw.digest(stage/row['path'])!=row['sha']: raise ValueError('原样复制校验失败')
                 continue
             blob.rename(store/(sha+'.dck')); repeat+=rep;layers+=num
             for r,b,_,_ in items[1:]: b.unlink();dup+=r['size']
             rows.extend(t[0] for t in items)
-        if not rows: raise ValueError('无净收益，未生成裁剪版。可选择原样加入。')
+        if not rows and not replacements: raise ValueError('无净收益，未生成裁剪版。可选择原样加入。')
         summary={key:sum(r.get(key,0) for r in rows) for key in ('verified','delta_blocks','delta_saved','resource_duplicates')}
         index=dict(version=1,files=rows,**summary,duplicate_bytes=dup,layer_block_bytes=repeat,tlg_headers=layers)
+        if media:index['media']=media
         (store/'index.json').write_text(json.dumps(index,ensure_ascii=False,separators=(',',':')),'utf8')
         (store/'session.lock').write_bytes(b'0')
         (stage/'.diffcut-entry').write_text(exe,'utf8')
@@ -181,7 +218,7 @@ def build(root,dest,exe,workers=5,delta=True,pimg=True,level=0):
         if not (stage/'.diffcut-size.txt').exists(): (stage/'.diffcut-size.txt').write_text(f'{before} {after}\n','ascii')
         if os.path.lexists(dest): raise FileExistsError(dest)
         stage.rename(dest)
-    return dict(ok=True,options=dict(workers=max(1,min(workers,8)),delta=delta,pimg=pimg,level=level),files=len(rows),**summary,before=before,after=after,duplicate_bytes=dup,layer_block_bytes=repeat,tlg_headers=layers,seconds=round(time.monotonic()-start,3))
+    return dict(ok=True,options=dict(workers=max(1,min(workers,8)),delta=delta,pimg=pimg,level=level,audio=audio,video=video),media=media,files=len(rows),**summary,before=before,after=after,duplicate_bytes=dup,layer_block_bytes=repeat,tlg_headers=layers,seconds=round(time.monotonic()-start,3))
 
 
 def signature(p):
@@ -192,10 +229,12 @@ def read_rows(root):
     store=root/STORE; nw.directory(store); index=store/'index.json'
     if not nw.regular(index) or index.stat().st_size>16<<20: raise ValueError('索引无效')
     obj=json.loads(index.read_text('utf8')); seen=set(); rows=obj['files']
-    if obj['version']!=1 or not 0<len(rows)<=100000: raise ValueError('Kiri 索引无效')
+    if obj['version']!=1 or not isinstance(rows,list) or len(rows)>100000 or (not rows and not obj.get('media',{}).get('saved')): raise ValueError('Kiri 索引无效')
     for r in rows:
         name=safe_name(r['path']);p=root/name
         if (p.suffix.lower() not in ('.xp3','.pimg') or name.casefold() in seen or name.split('/')[0].casefold()==STORE or not re.fullmatch('[0-9a-f]{64}',r['sha']) or type(r['size']) is not int or not 0<r['size']<=MAX_FILE): raise ValueError('资源记录无效')
+        if 'blob' in r and r['blob']!=hashlib.sha256(b'file:'+name.encode('utf8')).hexdigest():
+            raise ValueError('独立资源编号无效')
         seen.add(name.casefold())
         for d in p.parents:
             nw.directory(d)
@@ -208,7 +247,7 @@ def expand(root,created):
     rows=read_rows(root)
     if sum(r['size'] for r in rows)>shutil.disk_usage(root).free: raise OSError('空间不足以展开 Kiri 资源')
     def restore(r):
-        p=root/r['path']; blob=root/STORE/(r['sha']+'.dck')
+        p=root/r['path']; blob=root/STORE/(r.get('blob',r['sha'])+'.dck')
         with tempfile.NamedTemporaryFile(dir=p.parent,prefix='.dt-expand-',delete=False) as f:
             tmp=Path(f.name)
         try:

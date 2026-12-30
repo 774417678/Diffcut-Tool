@@ -38,37 +38,70 @@ public partial class Library {
     static string UnityLabelFor(int option) {return Presets.Unity[option%2];}
     // Register engine support here, independently of the NTFS fallback policy.
     internal enum CompressionSupport { Unavailable, Available, Disabled, AlreadyPacked }
-    static CompressionSupport SupportFor(Game game,bool bundles) {
+    sealed class GodotMedia {
+        internal readonly string Video;
+        internal readonly bool Audio;
+        internal readonly int Rate,Quality,Preset,Crf;
+        internal GodotMedia(StoragePaths cfg) {
+            Video=cfg.godotVideo;Audio=cfg.godotAudioEnabled;
+            Rate=cfg.godotCustomRate?cfg.godotOpusRate:32;
+            Quality=cfg.godotCustomQuality?cfg.godotTheoraQuality:6;
+            Preset=cfg.godotCustomPreset?cfg.godotAv1Preset:8;
+            Crf=cfg.godotCustomCrf?cfg.godotAv1Crf:35;
+        }
+        internal bool Enabled { get {return Audio || Video!="keep";} }
+        internal string Label(bool cut,bool webp,bool details=false) {
+            var list=new System.Collections.Generic.List<string>();
+            if(cut)list.Add("PCK 去重");
+            if(webp)list.Add("无损 WebP");
+            if(Video=="av1")list.Add(details?"AV1 Preset "+Preset+" CRF "+Crf:"AV1");
+            if(Video=="inter")list.Add("Theora 帧间 Q"+Quality);
+            if(Audio)list.Add(details?"Opus 配音 "+Rate+" kbps":"Opus");
+            return String.Join(" + ",list);
+        }
+        internal void Apply(System.Collections.Generic.Dictionary<string,object> cfg) {
+            if(!cfg.ContainsKey("audio"))cfg["audio"]=Audio;
+            if(!cfg.ContainsKey("opus_rate"))cfg["opus_rate"]=Rate;
+            if(!cfg.ContainsKey("video_mode"))cfg["video_mode"]=Video;
+            if(!cfg.ContainsKey("quality"))cfg["quality"]=Quality;
+            if(!cfg.ContainsKey("av1_preset"))cfg["av1_preset"]=Preset;
+            if(!cfg.ContainsKey("av1_crf"))cfg["av1_crf"]=Crf;
+        }
+    }
+    static bool GodotEnabled {get{return storage.godotLossy || storage.lzx || storage.godotDiffcut || storage.godotWebpEnabled || storage.godotAudioEnabled || storage.godotVideo!="keep";}}
+    static CompressionSupport SupportFor(Game game,bool bundles,bool godotEnabled) {
+        if(game.engine=="Godot" && game.kind=="原版" && !godotEnabled)return CompressionSupport.Disabled;
         if(game.kind=="UnityFS")return bundles?CompressionSupport.Available:CompressionSupport.Disabled;
         if(game.kind!="原版")return CompressionSupport.AlreadyPacked;
         if(game.ExperimentalDelta)return CompressionSupport.Unavailable;
-        if(game.engine=="Unity" || game.engine=="Kirikiri" || game.IsRgss || game.engine=="MV" || game.engine=="MZ")
+        if(game.engine=="Godot" || game.engine=="Unity" || game.engine=="Kirikiri" || game.IsRgss || game.engine=="MV" || game.engine=="MZ")
             return CompressionSupport.Available;
         return CompressionSupport.Unavailable;
     }
     internal struct CompressionPlan {
-        internal readonly bool Engine, Ntfs;
-        internal CompressionPlan(CompressionSupport support,string mode,bool raw) {
+        internal readonly bool Engine, Ntfs, Lzx;
+        internal CompressionPlan(CompressionSupport support,string mode,bool raw,bool lzx=false) {
             Engine=!raw && support==CompressionSupport.Available;
-            Ntfs=!raw && (mode=="on" || (mode=="auto" && support==CompressionSupport.Unavailable));
+            Lzx=!raw && lzx;
+            Ntfs=!raw && !Lzx && (mode=="on" || (mode=="auto" && support==CompressionSupport.Unavailable));
         }
     }
     CompressionPlan PlanFor(Game game) {
         if(activeBatch!=null)return activeBatch.PlanFor(game);
-        return new CompressionPlan(SupportFor(game,storage.withBundles || unityDiff.Checked),storage.ntfs,false);
+        return new CompressionPlan(SupportFor(game,storage.withBundles || unityDiff.Checked,GodotEnabled),storage.ntfs,false,storage.lzx);
     }
     bool CanProcess(Game game) {
         var plan=PlanFor(game);
-        return !game.ExperimentalDelta || plan.Engine || plan.Ntfs;
+        return !game.ExperimentalDelta || plan.Engine || plan.Ntfs || plan.Lzx;
     }
     static bool CanEnableCompression(Game game) {
         if(game.Shared)return false;
         // Original Unity players may ship a main container without a DCTool receipt.
         if(game.kind=="UnityFS")return game.OriginalBytes==0 && !game.Has("_pack_info.json");
         // A previous NTFS fallback must not hide a newly registered compressor.
-        var support=SupportFor(game,true);
+        var support=SupportFor(game,true,GodotEnabled);
         return support==CompressionSupport.Available ||
-               (support==CompressionSupport.Unavailable && !game.NtfsEnabled);
+               (support==CompressionSupport.Unavailable && !game.NtfsEnabled && !storage.lzx);
     }
 
     Game ReadCompressionSource(Game game) {
@@ -78,39 +111,6 @@ public partial class Library {
         var current=Game.Read(game.exe,game.name);
         if(!CanEnableCompression(current))throw new IOException("当前游戏已处理，请重新选择。");
         return current;
-    }
-
-    async void ReleaseNtfs() {
-        var game=list.SelectedItem as Game;
-        if(game==null || !game.NtfsEnabled || busy || launching!=0)return;
-        if(MessageBox.Show(this,"解除《"+game.Title+"》的 NTFS 压缩？文件会占用更多磁盘空间，请先关闭游戏。",
-           "解除 NTFS",MessageBoxButtons.OKCancel,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
-        try { await ReleaseNtfsFor(game); }
-        catch(OperationCanceledException) {Append("已停止解除 NTFS，可再次点击继续。");}
-        catch(Exception ex) {Error("解除 NTFS 失败："+ex.Message);}
-    }
-
-    internal async Task ReleaseNtfsFor(Game game) {
-        if(busy || launching!=0 || !InsideLibrary(game.Root) || !File.Exists(game.exe) || Linked(game.exe)
-            || !Paths.Equals(LibraryEntry(game.Root),game.exe) || !Game.Read(game.exe).NtfsEnabled)
-            throw new IOException("游戏状态已变化，请刷新后重试。");
-        running=new CancellationTokenSource();
-        restoring=busy=compressingFiles=true;
-        try {
-            ShowSelection();
-            var token=running.Token;
-            Append("正在解除 NTFS 压缩  "+game.Title);
-            var result=await Task.Run(()=>NtfsCompression.Apply(game.Root,token,game.exe),token);
-            if(result.Skip!=null || result.Failed!=0)throw new IOException(result.Skip??(result.Failed+" 个文件未能解压，可再次点击继续。"));
-            long original,packed;
-            CompressionRatio.Read(game.Root,out original,out packed);
-            if(original>0)File.Delete(Path.Combine(game.Root,".diffcut-size.txt"));
-            Append("已解除 NTFS 压缩  "+result.Count+" 个文件");
-        } finally {
-            running.Dispose();running=null;
-            compressingFiles=restoring=busy=false;
-            RefreshLibrary();ShowSelection();
-        }
     }
 
     async void EnableCompression() {
@@ -125,24 +125,35 @@ public partial class Library {
 
     internal async Task CompressLibraryGame(Game selected,Func<string,bool> confirm) {
         var game=ReadCompressionSource(selected);
-        var support=SupportFor(game,storage.withBundles || storage.unityDiff);
+        var support=SupportFor(game,storage.withBundles || storage.unityDiff,GodotEnabled);
         if(support==CompressionSupport.Disabled || support==CompressionSupport.AlreadyPacked)
             throw new IOException("当前压缩方案未启用。请检查压缩参数，已有容器也可以使用「重打包」。");
         bool fallback=support==CompressionSupport.Unavailable;
         string message;
+        DiskLayer.Preview ntfsPreview=null;
         if(fallback) {
-            message="未匹配到专用压缩算法，将对当前库内文件启用 Windows 原生 NTFS 压缩，无需另存副本。"
+            if(inspectingDisk)return;
+            inspectingDisk=true;
+            try { ntfsPreview=await Task.Run(()=>DiskLayer.Inspect(game.Root,false,false,CancellationToken.None)); }
+            finally { inspectingDisk=false; }
+            if(busy || launching!=0 || IsDisposed || Disposing)return;
+            message="未匹配到专用压缩算法，将对当前库内文件启用 Windows 原生 NTFS 压缩，无需另存副本。"+ "\r\n"+ntfsPreview.Notice()
                 +"\r\n已压缩的资源通常收益较小。中断后，已处理的文件保留压缩属性。"
                 +(storage.ntfs=="off"?"\r\n全局 NTFS 压缩已关闭，确认后仅对本游戏启用。":"");
         } else {
             message="已匹配 "+game.engine+" 压缩方案，将使用已保存的设置生成新副本，保留当前游戏和存档。";
-            if(game.engine=="Unity") {
+            if(game.engine=="Godot") {
+                var media=new GodotMedia(storage);
+                message+="\r\n"+media.Label(storage.godotDiffcut,storage.godotWebpEnabled,true);
+                if(media.Enabled)message+="\r\n音视频转码有损，未匹配的资源保留原件。";
+            } else if(game.engine=="Unity") {
                 message+="\r\n"+Presets.Unity[game.UnityPacked?storage.unity%2:storage.unity]+(storage.unityDiff?" · 图片差分":"");
                 if(storage.unity>1 && !storage.unityDiff && !game.UnityPacked)message+="\r\nCrunch 会有损重编码纹理，无法恢复原画质。";
             } else if(game.engine=="MV" || game.engine=="MZ") {
                 message+="\r\n"+DistributionWarning+"\r\n"+RpgCompressionWarning();
             }
-            if(storage.ntfs=="on")message+="\r\n新副本还将应用 NTFS 压缩。";
+            if(storage.lzx)message+="\r\n新副本的静态资源将应用 LZX 压缩。";
+            else if(storage.ntfs=="on")message+="\r\n新副本还将应用 NTFS 压缩。";
         }
         if(!confirm("《"+game.Title+"》\r\n\r\n"+message+"\r\n\r\n请先关闭游戏。继续？"))return;
         var current=ReadCompressionSource(game);
@@ -157,11 +168,11 @@ public partial class Library {
             if(fallback) {
                 Append("未匹配到专用算法，正在启用 NTFS 压缩  "+game.Title);
                 var logical=await Task.Run(()=>CompressionRatio.TryMeasure(game.Root,token),token);
-                var result=await Task.Run(()=>NtfsCompression.Apply(game.Root,token),token);
-                Append(result.Describe());
+                var result=await Task.Run(()=>DiskLayer.Execute(ntfsPreview,token),token);
+                Append(result.Describe(false));
                 token.ThrowIfCancellationRequested();
-                if(result.Skip==null && result.Failed==0 && result.Count+result.Existing>0 && logical>0)
-                    CompressionRatio.Save(game.Root,logical,Math.Max(1,logical-result.Saved));
+                if(result.Failed==0 && result.Count>0 && logical>0)
+                    CompressionRatio.Save(game.Root,logical,Math.Max(1,await Task.Run(()=>DiskLayer.Measure(game.Root,token).Actual,token)));
             } else {
                 Append("启用压缩  "+game.Title+"  ·  "+game.engine);
                 await ProcessGame(game,false,false,new Batch(this,token,false,fromLibrary:true));
@@ -182,12 +193,15 @@ public partial class Library {
         internal readonly int Codec, Quality, Threads, Level, Workers, DeltaMode, WebP, WebPMethod, WebPQuality, Audio;
         internal readonly bool Repack, Shared, UnityDiff, WithBundles, RgssDelta, Raw;
         internal readonly int KiriWorkers,KiriLevel;
-        internal readonly bool KiriDelta,KiriPimg;
+        internal readonly GodotMedia Media;
+        internal readonly int GodotWorkers,GodotMethod,GodotQuality;
+        internal readonly bool GodotExtraMP3,GodotLossy,Lzx,GodotSkipProject,GodotDelta,GodotWebp,GodotDiffcut,RpgDiffcut;
+        internal readonly bool KiriDelta,KiriPimg,KiriAudio,KiriVideo;
         internal readonly string Ntfs;
         internal readonly CancellationToken Token;
         internal CompressionPlan PlanFor(Game game) {
-            var support=Repack?CompressionSupport.Available:SupportFor(game,WithBundles);
-            return new CompressionPlan(support,Ntfs,Raw);
+            var support=Repack?CompressionSupport.Available:SupportFor(game,WithBundles,GodotLossy || Lzx || GodotDiffcut || GodotWebp || Media.Enabled);
+            return new CompressionPlan(support,Ntfs,Raw,Lzx);
         }
         internal Batch(Library ui,CancellationToken token,bool raw,StoragePaths repack=null,bool fromLibrary=false) {
             Raw=raw;Repack=repack!=null;Ntfs=storage.ntfs;
@@ -196,8 +210,14 @@ public partial class Library {
             Quality=options.quality;Threads=options.threads;
             UnityDiff=Repack || fromLibrary?options.unityDiff:ui.unityDiff.Checked;
             WithBundles=options.withBundles || UnityDiff;RgssDelta=storage.rgssDelta;
+            RpgDiffcut=options.rpgDiffcut;GodotDiffcut=options.godotDiffcut;
+            Media=new GodotMedia(options);
+            GodotExtraMP3=options.godotExtraMP3;GodotLossy=options.godotLossy;Lzx=storage.lzx;GodotSkipProject=options.godotSkipProject;GodotDelta=options.godotDelta;
+            GodotWorkers=options.godotWorkers;GodotWebp=options.godotWebpEnabled;
+            GodotMethod=options.godotWebpMethod;GodotQuality=options.godotWebpQuality;
             KiriWorkers=storage.kiriWorkers;KiriLevel=storage.kiriHigh?storage.kiriLevel:0;
             KiriDelta=storage.kiriDelta;KiriPimg=storage.kiriPimg;
+            KiriAudio=storage.kiriAudioEnabled;KiriVideo=storage.kiriVideoEnabled;
             Video=storage.videoEnabled?storage.videoCodec:null;
             VideoPreset=storage.VideoPreset; VideoCrf=storage.VideoCrf;
             Audio=storage.audioEnabled?storage.AudioProfile:0;
@@ -215,13 +235,14 @@ public partial class Library {
         Append(compressingFiles?"正在停止 NTFS 操作，已处理的文件保留当前状态…":"正在停止本批任务，清理未完成的副本…");
         running.Cancel();
     }
-    static void CopyTree(string source,string dest,CancellationToken token,byte[] buffer) {
+    static void CopyTree(string source,string dest,CancellationToken token,byte[] buffer,string skipFile=null,System.Collections.Generic.HashSet<string> skipDirs=null) {
         token.ThrowIfCancellationRequested();
         if(Linked(source))throw new IOException("不支持链接目录："+source);
         Directory.CreateDirectory(dest);
         foreach(var file in Directory.EnumerateFiles(source)) {
             token.ThrowIfCancellationRequested();
             if(Linked(file))throw new IOException("不支持链接文件："+file);
+            if(skipFile!=null && Paths.Equals(file,skipFile))continue;
             var outFile=Path.Combine(dest,Path.GetFileName(file));
             using(var input=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read))
             using(var output=new FileStream(outFile,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
@@ -232,7 +253,7 @@ public partial class Library {
             }
             File.SetLastWriteTimeUtc(outFile,File.GetLastWriteTimeUtc(file));
         }
-        foreach(var dir in Directory.EnumerateDirectories(source)) CopyTree(dir,Path.Combine(dest,Path.GetFileName(dir)),token,buffer);
+        foreach(var dir in Directory.EnumerateDirectories(source)) if(skipDirs==null||!skipDirs.Contains(dir)) CopyTree(dir,Path.Combine(dest,Path.GetFileName(dir)),token,buffer);
     }
     async Task CleanupStage(string path) {
         for(int retry=0;retry<6;retry++) {

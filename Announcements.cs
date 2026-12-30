@@ -34,8 +34,9 @@ internal sealed class AnnouncementFeed {
         foreach(var row in rows) {
             var item=row as Dictionary<string,object>;
             // Reject misspelled version keys so they never become broadcasts.
-            if(item==null || item.Keys.Any(k=>k!="title" && k!="body" && k!="minVersion" && k!="beforeVersion"))
+            if(item==null || item.Keys.Any(k=>k!="title" && k!="body" && k!="minVersion" && k!="beforeVersion" && k!="platform"))
                 throw new InvalidDataException("公告字段无效");
+            if(item.ContainsKey("platform") && !new[]{"windows","all"}.Contains(Required(item,"platform"),StringComparer.OrdinalIgnoreCase))continue;
             var min=Bound(item,"minVersion");
             var before=Bound(item,"beforeVersion");
             if(min!=null && before!=null && min>=before)throw new InvalidDataException("公告版本区间无效");
@@ -45,8 +46,17 @@ internal sealed class AnnouncementFeed {
         }
     }
     internal static async Task<AnnouncementFeed> Fetch(CancellationToken token,HttpMessageHandler handler=null) {
-        using(var http=UpdateCheck.Client(handler))
-        using(var response=await http.GetAsync(Url,token).ConfigureAwait(false)) {
+        using(var http=UpdateCheck.Client(handler)){
+            http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github.raw+json");
+            try{return await Download(http,Url,token).ConfigureAwait(false);}
+            catch(Exception){
+                if(handler!=null || token.IsCancellationRequested)throw;
+            }
+            return await Download(http,"https://api.github.com/repos/"+UpdateCheck.Repo+"/contents/announcements.json?ref=main",token).ConfigureAwait(false);
+        }
+    }
+    static async Task<AnnouncementFeed> Download(HttpClient http,string url,CancellationToken token){
+        using(var response=await http.GetAsync(url,token).ConfigureAwait(false)){
             if(response.StatusCode==System.Net.HttpStatusCode.NotFound)return null;
             response.EnsureSuccessStatusCode();
             return new AnnouncementFeed(await response.Content.ReadAsStringAsync().ConfigureAwait(false),UpdateCheck.Current);
@@ -86,7 +96,7 @@ public partial class Library {
         announcements.StyleKey=count>0?"active":"quiet";
         announcements.Invalidate();
         if(newsText==null || newsText.IsDisposed)return;
-        newsStatus.Text="本机 v"+UpdateCheck.Current+"  ·  "+(fetching?"正在获取 GitHub 公告…":newsState);
+        newsStatus.Text="本机 v"+UpdateCheck.Display+"  ·  "+(fetching?"正在获取 GitHub 公告…":newsState);
         refreshNews.Enabled=!fetching;
         newsText.Text=feed==null?(fetching?"正在加载…":"暂无可用公告，请稍后刷新。"):
             count==0?"当前版本暂无公告。":String.Join("\r\n\r\n",feed.Items);

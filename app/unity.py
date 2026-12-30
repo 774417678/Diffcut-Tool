@@ -75,10 +75,10 @@ if __name__=='__main__':
  if cfg.get('with_bundles') is True:sys.argv.append('--with-bundles')
  if cfg.get('lzma'):sys.argv.append('--lzma')
  if cfg.get('crunch'):
-  quality,threads=cfg.get('quality',255),cfg.get('threads',6)
-  if type(quality) is not int or not 1<=quality<=255 or type(threads) is not int or not 1<=threads<=16:
+  quality=cfg.get('quality',255)
+  if type(quality) is not int or not 1<=quality<=255:
    raise ValueError('无效的 Crunch 参数')
-  sys.argv.extend(['--crunch','--quality',str(quality),'--threads',str(threads)])
+  sys.argv.extend(['--crunch','--quality',str(quality)])
  if cfg.get('preview'):sys.argv.append('--dry-run')
  import pack
  if cfg.get('action')=='unity-play':
@@ -106,6 +106,10 @@ if __name__=='__main__':
                             workers=cfg.get('threads',6),library=library)
   print(json.dumps(result))
   sys.exit(0)
+ threads=cfg.get('threads',6)
+ if type(threads) is not int or not 1<=threads<=16:
+  raise ValueError('无效的 Unity 编码线程数')
+ sys.argv.extend(['--threads',str(threads)])
  match=pack.locate(root)
  if not match or match[0].resolve()!=root or match[1].resolve()!=data.resolve():raise ValueError('Selected EXE does not match Unity build')
  sys.exit(pack.main())

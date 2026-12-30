@@ -2,6 +2,10 @@
 
 Diffcut Tool（DT）是一个 Windows 游戏库和独立副本生成工具。它给支持的 RPG Maker 游戏做无损图片差分，也能为符合条件的 Unity 桌面游戏重新打包松散资源。处理不修改原版游戏。
 
+## 双端预发布
+
+[Windows 3.0.1demo 更新与使用说明](docs/windows-3.0.1demo.md) · [Android 0.7.3 更新与使用说明](docs/android-0.7.3.md)。局域网功能请配套更新两端。Windows 最新正式版入口不含 Demo。
+
 ## 下载与使用
 
 在 GitHub **Releases** 下载 Windows x64 便携包，完整解压到可写目录，运行 `Diffcut Tool.exe`。Python 和图片处理依赖已随包提供（可选音频转码需另备 FFmpeg），无需另装 Python、Node.js 或 Unity 编辑器；Windows 需具备 .NET Framework 4.8。发行包不包含游戏、游戏引擎运行时或存档。

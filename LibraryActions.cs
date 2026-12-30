@@ -26,7 +26,7 @@ internal sealed class GameList : ListBox {
 
 public partial class Library {
     bool changingSelection;
-    TileButton selectAll,invertSelection,bulkExport,bulkDelete,releaseNtfs;
+    TileButton sendDevice,selectAll,invertSelection,bulkExport,bulkDelete,diskButton;
     Game[] SelectedGames() {return list.SelectedItems.Cast<Game>().ToArray();}
 
     void BuildLibraryActions() {
@@ -36,18 +36,21 @@ public partial class Library {
         selectAll.OnPaper=invertSelection.OnPaper=true;
         bulkExport=ButtonAt("批量导出",381,218,130,ExportGame,"primary",null,44);
         bulkDelete=ButtonAt("批量删除",522,218,130,DeleteGames,"normal",null,44);
+        sendDevice=ButtonAt("发送到设备",754,103,112,SendGames,"active",null,32);sendDevice.OnBanner=true;
+        tip.SetToolTip(sendDevice,"将选中的 MV / MZ 游戏发送到已绑定的手机，不含本地存档");
         var rename=gameMenu.Items.Add("修改名称",null,(s,e)=>renameGame.PerformClick());
         var icon=gameMenu.Items.Add("更换图标",null,(s,e)=>editArt.PerformClick());
         var divider=new ToolStripSeparator();
         gameMenu.Items.Add(divider);
         var save=gameMenu.Items.Add("导出游戏",null,(s,e)=>ExportGame());
+        var transfer=gameMenu.Items.Add("发送到设备…",null,(s,e)=>SendGames());
         var remove=gameMenu.Items.Add("删除游戏",null,(s,e)=>DeleteGames());
         list.OpenMenu=point=>{
             bool multi=list.SelectedIndices.Count>1;
             rename.Visible=icon.Visible=divider.Visible=!multi;
             save.Text=multi?"批量导出":"导出游戏";
             remove.Text=multi?"批量删除":"删除游戏";
-            save.Enabled=remove.Enabled=!busy && launching==0;
+            transfer.Enabled=save.Enabled=remove.Enabled=!busy && launching==0;
             gameMenu.Show(list,point);
         };
         list.KeyDown+=(s,e)=>{

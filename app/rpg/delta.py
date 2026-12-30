@@ -284,6 +284,7 @@ def webp_bytes(p,web,key,lossy,method,quality,frame=None):
 AUDIO_FLOORS={1:(64,88),2:(72,104),3:(80,120),4:(88,144),5:(96,176),6:(112,208),7:(128,248),8:(160,288),9:(192,352)}
 OPUS_RATES=(128,160,192,256)
 OPUS_RUNTIMES={
+    ('5077ebcc6e44db34e9c16746f57dad43a0d503454b50aca60ab87659ee539750', '3ef9b9a996ea9536959721fe3073a1eb9ccb5119e88271261515b9a4fa776979'),
     ('11cda20edee3774371137fb7d104463d7ef6a0c99c4b0b3c6813203d1e3264df', '0e30ec7e3549e9ce2cd38c4b275c24fe67ecf808a504dccef57348859de81cd6'),
     ('4a3f39e9476288d109dbfe0b0c245f032ebf920c5142af36a2a15b31f9ff2139', '0e09a91038273416e9c759a74d7febabcabd815aff8090bae384c2402f3cff27'),
     ('dbb533037434e1c4fef54a1e3d01b3499f652beb727864ac35eff33a03dd2a40', '44917512b58d193b4361f2d07b723346feb7bc69f2b0ff51002b3c76f88d0f71'),
@@ -423,6 +424,9 @@ def audio_pass(files,root,web,stage,replaced,quality,workers):
         return 0,0
     key=image_key(web);tracks=[p for p in files if web/'audio' in p.parents and p.suffix.lower() in AUDIO_EXT
                                and 'save' not in (s.lower() for s in p.relative_to(web).parts[:-1])]
+    if not key:
+        wrapped=sum(p.suffix.lower()!='.ogg' for p in tracks)
+        if wrapped:print('音频 · %d 个封装文件缺少标准项目配置，保留原件。可在右侧磁盘压缩选择「仅影音和资源包」做无损 LZX。'%wrapped,flush=True)
     if quality in OPUS_RATES:
         mono,stereo=quality//2,quality
         label='Opus VBR'
@@ -520,13 +524,14 @@ def write_notices(root,engine,webp,audio,help_needed=True,external=False,video=N
     path.write_text(json.dumps(record,ensure_ascii=False,indent=2)+'\n',encoding='utf8')
 
 
-def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_method=4,webp_quality=90,audio=0,delta_mode=0,image_format=None,image_reencode=False,video=None,video_preset=None,video_crf=None):
+def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_method=4,webp_quality=90,audio=0,delta_mode=0,image_format=None,image_reencode=False,video=None,video_preset=None,video_crf=None,diffcut=True):
     # Older clients supply only webp and delta_mode. Keep that protocol intact.
+    if type(diffcut) is not bool:raise ValueError('无效的 Diffcut 选项')
     managed=image_format is not None
     if type(image_reencode) is not bool or (managed and image_format not in image_storage.FORMATS):
         raise ValueError('无效的图像存储设置')
     if type(delta_mode) is not int or delta_mode not in (0,1,2,3):raise ValueError('无效的差分模式')
-    if (not managed or image_reencode) and delta_mode in (1,2):print('像素掩码差分 · '+('快速' if delta_mode==1 else '体积优先'),flush=True)
+    if diffcut and (not managed or image_reencode) and delta_mode in (1,2):print('像素掩码差分 · '+('快速' if delta_mode==1 else '体积优先'),flush=True)
     if video not in (None,"av1","hevc"):raise ValueError("无效的视频编码")
     if video_preset is not None or video_crf is not None:
         if video not in ('av1','hevc'):raise ValueError('请先选择视频编码器')
@@ -540,15 +545,18 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
     root=Path(root).resolve(strict=True);dest=Path(dest).resolve()
     if engine in ('XP','VX','VX Ace'):
         import rgss
-        return rgss.build(root,engine,dest,exe,workers,level)
+        return rgss.build(root,engine,dest,exe,workers,level,diffcut=diffcut)
     if engine not in ('MV','MZ'):raise ValueError('仅支持 RPG Maker MV/MZ')
     if os.path.lexists(dest) or root in dest.parents:raise ValueError('请选择独立、未存在的输出目录')
     web=root/'www' if engine=='MV' else root
     js=web/'js';html=(web/'index.html').read_bytes();body=re.search(br'<body\b[^>]*>',html,re.I)
     if not body or not (js/('rpg_core.js' if engine=='MV' else 'rmmz_core.js')).is_file():raise ValueError('不支持的网页结构')
     fmt=image_storage.resolve(root,image_format) if managed else 'png'
-    standalone=False
-    if managed:
+    standalone=not diffcut
+    if not diffcut:
+        delta_mode=0
+        print('Diffcut 已关闭 · 独立存储图片',flush=True)
+    elif managed:
         if image_reencode:
             if delta_mode==3:delta_mode=1
             print('图像重编码已开启 · 保存编码差分，性能开销大幅增加',flush=True)
@@ -624,7 +632,7 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
         backend='C++' if pixels.native_diff else 'NumPy'
         decoder='C++ PNG / Pillow' if pixels.native_decode else 'Pillow'
         encoder='libdeflate' if pixels.native_compress else 'zlib'
-        print(f'图片解码 · {decoder}，无损差分 · {backend}，压缩 · {encoder} {level}，{workers} 线程',flush=True)
+        if not standalone:print(f'图片解码 · {decoder}，无损差分 · {backend}，压缩 · {encoder} {level}，{workers} 线程',flush=True)
         with ThreadPoolExecutor(workers) as pool, ThreadPoolExecutor(min(workers,3)) as copier:
             copying = set()
             copy_jobs = deque()
@@ -643,7 +651,7 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
             for p in files:
                 if p not in candidates and p not in movies and not (audio and p.suffix.lower() in AUDIO_EXT):
                     start_copy(p)
-            duplicates = _duplicate_images(sizes, pool, 2 * workers)
+            duplicates = _duplicate_images(sizes, pool, 2 * workers) if diffcut else {}
             if standalone:
                 members,replaced,image_sizes=[],set(),{}
             else:
@@ -969,7 +977,9 @@ def import_loader(root,engine):
         if not expected.issubset(actual) or actual-expected-{PNG_ADDON,license_name}:
             raise ValueError('PNG 库缺失或含附加文件')
         for name in expected:
-            if fingerprint(png/name)!=fingerprint(HERE/'cgt-png'/name):
+            current=fingerprint(png/name)
+            if name=='parser-sync.js' and current==MTOOL_PARSER_ID:continue
+            if current!=fingerprint(HERE/'cgt-png'/name):
                 raise ValueError('PNG 库校验失败 '+name)
         if license_name in actual and fingerprint(png/license_name)!='4ad69099cb4374836fd27583d9991e2838cd86b6e4666ab26b2d32582c91e73a':
             raise ValueError('未知许可文件')
@@ -1038,7 +1048,12 @@ def import_delta(root,engine,entry):
 
 HOST_PROFILE='cgt-mtool-host.json'
 BRIDGE_ID='e38561f1b794e5218808420925553bd23a18091306aa50c9de7fa2b02329e2b8'
+MTOOL_BRIDGE_ID='e95885a75a76708e004989aa0d74eac3ed2c480b794b75ed84821a14bc16e272'
+MTOOL_PARSER_ID='b4aec6605c1a91ef5ecf87566047197eeff930c9fc38948f5f7e6dbc52649d11'
+LEGACY_PARSER_ID='266c9fb230b90075022b3f54f5710a9cacb71ca565f83fce66e7cbd1b7e9b507'
 PREVIOUS_BRIDGES={
+    '888fcafd4f81b70ea0aa9c970ab2ccd059380b8315451e8bad50f3766b23295d',
+    MTOOL_BRIDGE_ID,
     '85f939e92bc2fe7bfa499c5e0078230240e124b1830ae1c24c13020f6aa6aa14',
     '50a59f2cab8d71aa083ff1cf41574704cc3637bc1b320b3f371de16f0ead588f',
     'f4a3f672bfb1ef6f5be8513be4283b4b72848131b7ad5a7c33cae5fbec2680e8',
@@ -1094,8 +1109,18 @@ def _prepare_mtool(stage,web,entry,video,options,index,loader):
             return hashlib.sha256(translation.read(p,256<<10).replace(b'\r\n',b'\n')).hexdigest()
         if bridge_id(HERE/'delta-bridge.js')!=BRIDGE_ID or bridge_id(target) not in PREVIOUS_BRIDGES|{BRIDGE_ID}:
             raise ValueError('未知差分脚本，未覆盖，请检查加载器版本')
-        shutil.copyfile(HERE/'delta-bridge.js',target)
+        # Export-only NodeWeb variant. Keep the launcher's pinned desktop bridge intact.
+        mobile=HERE/'mtool-nodeweb'
+        if bridge_id(mobile/'delta-bridge.js')!=MTOOL_BRIDGE_ID:
+            raise ValueError('MTool NodeWeb 加载组件不匹配')
+        shutil.copyfile(mobile/'delta-bridge.js',target)
         if index:
+            # Refresh only a known pngjs parser in the unpublished export copy.
+            parser=js/'cgt-png/parser-sync.js'
+            public_parser=mobile/'parser-sync.js'
+            if bridge_id(public_parser)!=MTOOL_PARSER_ID or bridge_id(parser) not in {LEGACY_PARSER_ID,MTOOL_PARSER_ID}:
+                raise ValueError('MTool PNG 解析组件版本不匹配，未覆盖')
+            shutil.copyfile(public_parser,parser)
             # The DCTool launcher normally supplies its own current native addon.
             # Ship it beside the decoder for external starts (JS PNG is still a fallback).
             native=HERE/'cgt-png'/PNG_ADDON

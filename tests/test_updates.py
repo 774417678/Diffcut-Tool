@@ -26,7 +26,7 @@ class UpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / f'{name}.exe'
             subprocess.run([CSC, '/nologo', '/codepage:65001', '/r:System.Net.Http.dll',
-                            '/r:System.Web.Extensions.dll', '/out:' + str(exe), '/main:' + name,
+                            '/r:System.Web.Extensions.dll', '/r:System.Security.dll', '/out:' + str(exe), '/main:' + name,
                             *sorted(ROOT.glob('*.cs')), ROOT / 'tests' / f'{name}.cs'], cwd=ROOT, check=True)
             subprocess.run([exe, *args], timeout=15, check=True)
 

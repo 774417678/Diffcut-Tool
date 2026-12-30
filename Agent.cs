@@ -30,7 +30,7 @@ public partial class Library {
         return new {
             version=UpdateCheck.Current.ToString(), total=games.Count, visible=list.Items.Count,
             selected=list.SelectedItems.Count, queued=queue.Count, busy, launching,
-            storage.theme,storage.share,storage.imageFormat,storage.imageReencode,storage.webp,storage.audioEnabled,storage.videoEnabled,storage.videoCodec,storage.ntfs,storage.unityDiff,
+            storage.theme,storage.share,storage.imageFormat,storage.imageReencode,storage.webp,storage.audioEnabled,storage.videoEnabled,storage.videoCodec,storage.ntfs,storage.unityDiff,storage.rpgDiffcut,storage.godotDiffcut,storage.kiriDelta,storage.kiriAudioEnabled,storage.kiriVideoEnabled,
             storage.deltaWorkers,storage.deltaDirect,storage.webpCompensation,storage.rgssDelta,storage.level,storage.workers,storage.webpMethod,
             storage.webpQuality,storage.audioCodec,storage.audioQuality,storage.opusRate,storage.av1Preset,storage.av1Crf,storage.hevcPreset,storage.hevcCrf,storage.unity,storage.withBundles,storage.quality,storage.threads
         };
@@ -159,8 +159,8 @@ public partial class Library {
                 if(!translation.Visible || !translation.Enabled)return "当前游戏没有加载翻译入口";
                 translation.PerformClick();return "已打开本地译表管理流程";
             case "release_ntfs":
-                if(!releaseNtfs.Visible || !releaseNtfs.Enabled)return "当前游戏没有解除 NTFS 压缩入口";
-                releaseNtfs.PerformClick();return "已打开解除 NTFS 压缩流程";
+                if(!diskButton.Visible || !diskButton.Enabled)return "当前游戏不可操作";
+                ConfirmDisk(list.SelectedItem as Game,false,true);return "已打开解除 NTFS 压缩流程";
             case "launch":
                 if(!play.Enabled || !ConfirmAgent("启动游戏《"+((Game)list.SelectedItem).DisplayName+"》？"))return "未启动游戏";
                 play.PerformClick();return "已请求启动游戏，请查看主窗口结果";
@@ -207,10 +207,11 @@ public partial class Library {
         var batch=new Batch(this,CancellationToken.None,cmd.mode=="copy");
         return new {mode=cmd.mode,items=targets.Select(g=>new {name=g.DisplayName,g.engine,format=g.DisplayKind,
             available=AgentQueueAvailable(g,cmd.mode),engineCompression=batch.PlanFor(g).Engine,
+            lzx=batch.PlanFor(g).Lzx && (batch.PlanFor(g).Engine || !ContainsPath(GameFolder,g.Root)),
             ntfs=batch.PlanFor(g).Ntfs && (batch.PlanFor(g).Engine || !ContainsPath(GameFolder,g.Root)),
             unityCrunch=g.engine=="Unity" && g.kind=="原版" && batch.PlanFor(g).Engine && !batch.UnityDiff && batch.Codec>1,
             alreadyInLibrary=ContainsPath(GameFolder,g.Root)}).ToArray(),
-            options=new {batch.UnityLabel,batch.UnityDiff,batch.WithBundles,batch.Threads,batch.Quality,batch.Level,batch.ImageFormat,batch.ImageReencode,batch.WebP,batch.WebPQuality,batch.Audio,batch.Video,batch.VideoPreset,batch.VideoCrf,batch.Shared,batch.RgssDelta,batch.Ntfs}};
+            options=new {batch.RpgDiffcut,batch.GodotDiffcut,GodotVideo=batch.Media.Video,GodotAudio=batch.Media.Audio,GodotOpusRate=batch.Media.Rate,GodotQuality=batch.Media.Quality,GodotPreset=batch.Media.Preset,GodotCrf=batch.Media.Crf,batch.KiriDelta,batch.KiriAudio,batch.KiriVideo,batch.UnityLabel,batch.UnityDiff,batch.WithBundles,batch.Threads,batch.Quality,batch.Level,batch.ImageFormat,batch.ImageReencode,batch.WebP,batch.WebPQuality,batch.Audio,batch.Video,batch.VideoPreset,batch.VideoCrf,batch.Shared,batch.RgssDelta,batch.Ntfs}};
     }
     Form AgentDialogOwner() {
         var active=Form.ActiveForm;
@@ -307,7 +308,7 @@ public partial class Library {
         string message=title+" · "+targets.Length+" 项\r\n\r\n"+AgentQueueNames(targets);
         if(!raw && !dry && targets.Any(g=>g.engine=="Unity" && g.kind=="原版" && PlanFor(g).Engine) &&
            !unityDiff.Checked && codec.SelectedIndex>1)message+="\r\n\r\nCrunch 会有损重编码 Unity 纹理。";
-        if(!raw && !dry && targets.Any(g=>!g.IsRgss && g.engine!="Kirikiri" && g.engine!="Unity" && PlanFor(g).Engine))
+        if(!raw && !dry && targets.Any(g=>(g.engine=="MV" || g.engine=="MZ") && PlanFor(g).Engine))
             message+="\r\n\r\n"+DistributionWarning+"\r\n"+RpgCompressionWarning();
         if(!ConfirmAgent(message))return "未开始入库，已选游戏保留在待处理队列";
         token.ThrowIfCancellationRequested();
@@ -343,13 +344,15 @@ internal class AgentCommand {
 
 internal sealed class AgentOverlay : Form {
     Bitmap frame;
-    internal AgentOverlay(Size size) {
+    readonly bool passThrough;
+    internal AgentOverlay(Size size,bool transparent=false) {
+        passThrough=transparent;
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;
         AutoScaleMode=AutoScaleMode.None;ClientSize=size;Cursor=Cursors.Hand;
     }
     protected override bool ShowWithoutActivation {get {return true;}}
     protected override CreateParams CreateParams {
-        get {var p=base.CreateParams;p.ExStyle|=0x80000|0x8000000;return p;}
+        get {var p=base.CreateParams;p.ExStyle|=0x80000|0x8000000|(passThrough?0x20:0);return p;}
     }
     internal void SetFrame(Bitmap image) {
         if(frame!=null)frame.Dispose();
@@ -574,7 +577,7 @@ internal sealed class AgentIcon : IDisposable {
             var local=File.ReadAllBytes(path);
             if(Matches(local,digest))return local;
         }
-        string url="https://github.com/"+UpdateCheck.Repo+"/releases/download/v"+UpdateCheck.Current+"/Diffcut.Agent.dll";
+        string url="https://github.com/"+UpdateCheck.Repo+"/releases/download/v"+UpdateCheck.Display+"/Diffcut.Agent.dll";
         using(var client=new System.Net.Http.HttpClient(new System.Net.Http.HttpClientHandler {
             UseCookies=false,SslProtocols=System.Security.Authentication.SslProtocols.Tls12})) {
             client.Timeout=TimeSpan.FromSeconds(45);

@@ -25,12 +25,24 @@ ALLOWED = {EXE, 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'unity.py', 'u
                                'translation.py', 'translation-bridge.js', 'delta-bridge.js', 'cgt-png-native.node',
                                'canvas_codec.py', 'image_storage.py', 'kirikiri.py', 'xp3.py', 'video_compression.py', 'mtool-bridge.js', 'libwebpdecoder.dll', 'libwebp-COPYING.txt', 'godot_pck.py', 'godot_av1.py', 'godot_video.py', 'godot_voice.py', 'godot_webp.py')} | {
     'rpg/dct-godot/' + name for name in ('dct.gdextension', 'dctgodot.dll', 'dav1d.dll', 'deflate.dll', 'THIRD-PARTY.txt')}
+EXTRA = {
+    'rpg/godot_gpu.py',
+    'rpg/godot_lab.py',
+    'rpg/godot_mp3_native.py',
+    'rpg/godot_plus.py',
+    'rpg/kiri_media.py',
+    'rpg/lan_cut.py',
+    'rpg/lan_send.py',
+    'rpg/mtool-nodeweb/delta-bridge.js',
+    'rpg/mtool-nodeweb/parser-sync.js'
+}
+ALLOWED |= EXTRA
 LIMIT = 32 * 1024 * 1024
 FULL_LIMIT = 256 * 1024 * 1024
 FULL_WORKER = 'Diffcut Tool/update.py'
 FULL_WORKER_LIMIT = 256 * 1024
 ENGINE = 'engine/unityfs-container-portable/'
-FULL_REQUIRED = {EXE, 'update.py', 'unity.py', ENGINE+'pack.py', ENGINE+'python/python.exe',
+FULL_REQUIRED = EXTRA | {EXE, 'update.py', 'unity.py', ENGINE+'pack.py', ENGINE+'python/python.exe',
                  'rpg/delta.py', 'rpg/cgt-png/png.js'}
 
 

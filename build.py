@@ -143,7 +143,7 @@ def build_agent():
     (root / "Agent.sha256").write_text(digest, encoding="ascii")
 
 build_agent()
-sources = ['Program.cs','StoragePaths.cs','UpdateCheck.cs','Announcements.cs','Patch.cs','GameArt.cs','CustomIcon.cs','GameNames.cs','Appearance.cs','LibraryView.cs','SettingsDialog.cs','RpgSettings.cs','Folders.cs','DirectoryLabels.cs','QueueWorker.cs','ExportGame.cs','QuickLaunch.cs','DeltaLoaderMaintenance.cs','CompressionRatio.cs','NtfsCompression.cs','LibraryActions.cs','Agent.cs','AgentCli.cs']
+sources = ['Agent.cs', 'AgentCli.cs', 'Announcements.cs', 'Appearance.cs', 'BlueBox.cs', 'Bond.cs', 'CompressionProfiles.cs', 'CompressionRatio.cs', 'CustomIcon.cs', 'DeltaLoaderMaintenance.cs', 'DeviceTransfer.cs', 'DirectoryLabels.cs', 'DiskLayer.cs', 'DiskPanel.cs', 'DiskSwitch.cs', 'ExportGame.cs', 'Folders.cs', 'GameArt.cs', 'GameNames.cs', 'GodotSpace.cs', 'LanDesktop.cs', 'LanHost.cs', 'LanProgress.cs', 'LanReceiver.cs', 'LanStages.cs', 'LibraryActions.cs', 'LibraryView.cs', 'NtfsCompression.cs', 'Patch.cs', 'PresetBar.cs', 'ProfileView.cs', 'Program.cs', 'QueueWorker.cs', 'QuickLaunch.cs', 'ReliableBond.cs', 'RpgSettings.cs', 'SettingsDialog.cs', 'SizeCache.cs', 'StoragePaths.cs', 'UpdateCheck.cs', 'Usb.cs']
 subprocess.run(['C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe','/nologo','/codepage:65001',
-                '/target:winexe','/win32manifest:Launcher.manifest','/win32icon:Game.ico','/optimize+','/resource:Mascot.png,Mascot.png',
+                '/target:winexe','/platform:x64','/main:Library','/r:System.Security.dll','/win32manifest:Launcher.manifest','/win32icon:Game.ico','/optimize+','/resource:Mascot.png,Mascot.png',
                 '/resource:Agent.sha256,Agent.sha256','/resource:AgentIcon.png,AgentPortrait.png','/resource:app/update.py,UpdateBootstrap.py','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll',r'/out:app\Diffcut Tool.exe',*sources], check=True)

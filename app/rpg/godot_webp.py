@@ -105,6 +105,9 @@ def compress(pack, dest, names, workers=4, *, cache=None, method=5, quality=90, 
         raise RuntimeError('当前 Pillow 无 WebP 支持')
     codec = features.version('webp')
     stamp = f'dct-ctex-v2-pil{pillow_version}-webp{codec}-m{method}q{quality}'.encode('ascii')
+    # Never persist a plaintext texture from an encrypted archive in a shared cache.
+    if pack.protected:
+        cache = None
     if cache is not None:
         if not isinstance(cache, str) or not cache:
             raise ValueError('cache 须为已有的专用缓存目录')
@@ -133,10 +136,7 @@ def compress(pack, dest, names, workers=4, *, cache=None, method=5, quality=90, 
                 return info | {'reason': '条目超过 64 MiB'}, None
             with pack.path.open('rb') as source:
                 pack.check(source)
-                source.seek(entry.offset)
-                raw = exact(source, entry.size)
-                if hashlib.md5(raw).hexdigest() != entry.md5:
-                    raise ValueError('源条目 MD5 校验失败：' + entry.name)
+                raw = pack.read_bytes(source, entry)
                 pack.check(source)
             try:
                 size, blob = texture(raw)
@@ -167,7 +167,10 @@ def compress(pack, dest, names, workers=4, *, cache=None, method=5, quality=90, 
             out.write_bytes(encoded)
             if checkpoint is not None and not info['cached']:
                 atomic_cache(checkpoint, encoded)
-            aligned = (len(raw)-len(encoded))//16*16
+            if entry.encrypted:
+                aligned = ((len(raw)+15)//16 - (len(encoded)+15)//16)*16
+            else:
+                aligned = (len(raw)-len(encoded))//16*16
             return info | dict(after=len(encoded), saved=aligned, rgba_sha256=rgba,
                                ctex_sha256=sha(encoded), width=size[0], height=size[1]), out
 

@@ -40,7 +40,7 @@ public partial class Library {
         themeButton.Text=storage.theme=="system"?"跟随系统":night?"黑夜":"白天";
         themeButton.AccessibleName=night?"切换到白天":"切换到黑夜";
         tip.SetToolTip(themeButton,themeButton.AccessibleName+"，可在设置中恢复跟随系统");
-        ink.Apply(this);
+        ink.Apply(this); BindProfiles();
         if(assistant!=null)assistant.Theme(ink);
     }
     void ToggleTheme() {
@@ -52,6 +52,7 @@ public partial class Library {
     }
     void BuildSurface() {
         ink=new Ink(Ink.Dark(storage.theme));
+        ButtonAt("局域网裁剪",314,19,122,()=>LanHost.Open(true),"quiet");
         announcements=ButtonAt("公告",440,19,88,OpenAnnouncements,"quiet","bell");
         announcements.Name="Announcements";
         feed=AnnouncementFeed.Cached(AnnouncementPath);
@@ -70,7 +71,9 @@ public partial class Library {
             box.DrawMode=DrawMode.OwnerDrawFixed; box.Cursor=Cursors.Hand;
         }
         BuildLibraryActions();
-        list.ItemHeight=68;list.DrawItem+=DrawGame;Put(list,37,181,288,476);
+        list.ItemHeight=68;list.DrawItem+=DrawGame;Put(list,37,181,288,392);
+        Put(profileBar,24,594,314,76);
+        profileBar.Picked+=SwitchProfile; profileBar.SaveRequested+=SaveProfile;
         list.SelectedIndexChanged+=(s,e)=>{if(!changingSelection){list.Invalidate();ShowSelection();}};
         list.MouseDoubleClick+=(s,e)=>{if(e.Button==MouseButtons.Left && list.IndexFromPoint(e.Location)>=0 && storage.doubleClick && play.Enabled)Play();};
         renameGame=ButtonAt("修改名称",653,142,94,EditGameName,"active",null,32);
@@ -92,12 +95,14 @@ public partial class Library {
         editArt=ButtonAt("更换图标",renameGame.Left,103,renameGame.Width,EditIcon,"active",null,32);
         editArt.OnBanner=true;
         tip.SetToolTip(editArt,"选择本地图片，或恢复游戏原有图标");
-        releaseNtfs=ButtonAt("解除 NTFS",900,218,104,ReleaseNtfs,"normal",null,44);
-        tip.SetToolTip(releaseNtfs,"解除库内游戏文件的 Windows 原生 NTFS 压缩");
+        diskButton=ButtonAt("磁盘压缩 ▾",900,218,104,OpenDiskMenu,"normal",null,44);
+        diskButton.Name="DiskCompression";
+        tip.SetToolTip(diskButton,"NTFS / LZX 压缩、解除和体积刷新");
         export=ButtonAt("导出游戏",806,218,88,ExportGame,"normal",null,44);
-        enableCompression=ButtonAt("启用压缩",900,218,104,EnableCompression,"normal",null,44);
-        tip.SetToolTip(enableCompression,"重新检测可用的压缩方案。没有匹配项时可使用 NTFS 压缩。");
-        restore=ButtonAt("恢复运行库",789,103,102,RestoreRuntime,"active",null,32);
+        enableCompression=ButtonAt("启用压缩",755,142,94,EnableCompression,"active",null,32);
+        ((TileButton)enableCompression).OnBanner=true;
+        tip.SetToolTip(enableCompression,"重新检测可用的压缩方案。也可在磁盘压缩中为当前游戏单独设置。");
+        restore=ButtonAt("恢复运行库",873,103,102,RestoreRuntime,"active",null,32);
         ((TileButton)restore).OnBanner=true;
         tip.SetToolTip(export,"导出到新目录，合回运行库或完全还原游戏结构");
         tip.SetToolTip(translation,"为选中的 MV/MZ 游戏导入、替换或停用本地 JSON 译表");
@@ -130,7 +135,8 @@ public partial class Library {
     }
     protected override void Dispose(bool disposing) {
         if (disposing) {
-            if(measuring!=null)measuring.Cancel();
+            StopMeasure();
+            if(diskMenu!=null){diskMenu.Dispose();diskMenu=null;}
             foreach(var i in avatars.Values)if(i!=null)i.Dispose();avatars.Clear();
             gameMenu.Dispose();portrait.Dispose();tip.Dispose();heading.Dispose();brand.Dispose();heroFont.Dispose();small.Dispose();nameFont.Dispose();
         }
@@ -195,37 +201,25 @@ public partial class Library {
     }
     internal string JobLabel(Game game) {
         var plan=PlanFor(game);
-        bool ntfs=plan.Ntfs;
-        if(!plan.Engine)return game.engine+(ntfs?" · NTFS":" · 原样");
-        if(game.engine!="Unity")return game.engine+(ntfs?" + NTFS":"");
+        string disk=plan.Lzx?"LZX":plan.Ntfs?"NTFS":"";
+        if(!plan.Engine)return game.engine+(" · "+(disk==""?"原样":disk));
+        if(game.engine=="Godot") {
+            bool cut=activeBatch==null?storage.godotDiffcut:activeBatch.GodotDiffcut;
+            bool webp=activeBatch==null?storage.godotWebpEnabled:activeBatch.GodotWebp;
+            var media=activeBatch==null?new GodotMedia(storage):activeBatch.Media;
+            return "Godot · "+media.Label(cut,webp)+(disk==""?"":" + "+disk);
+        }
+        if(game.engine=="Kirikiri")return "Kirikiri · LZ4"+((activeBatch==null?storage.kiriDelta:activeBatch.KiriDelta)?" + Diffcut":"")+
+                ((activeBatch==null?storage.kiriAudioEnabled:activeBatch.KiriAudio)?" + 音频":"")+
+                ((activeBatch==null?storage.kiriVideoEnabled:activeBatch.KiriVideo)?" + 视频":"")+(disk==""?"":" + "+disk);
+        if((game.engine=="MV" || game.engine=="MZ" || game.IsRgss) && !(activeBatch==null?storage.rpgDiffcut:activeBatch.RpgDiffcut))
+            return game.engine+" · 独立图片"+(disk==""?"":" + "+disk);
+        if(game.engine!="Unity")return game.engine+(disk==""?"":" + "+disk);
         int option=activeBatch==null?codec.SelectedIndex:activeBatch.Codec;
         bool delta=activeBatch==null?unityDiff.Checked:activeBatch.UnityDiff;
         bool bundles=activeBatch==null?storage.withBundles:activeBatch.WithBundles;
         return "Unity · "+UnityLabelFor(option)+(delta?" · 图片差分":
-            (option>1 && game.kind=="原版"?" + Crunch":"")+(bundles?" + Bundle":""))+(ntfs?" + NTFS":"");
-    }
-    // Never walk game folders inside the 900 ms library scan or a paint callback.
-    async void ShowGameSize(Game game) {
-        if(sizeGame==game || IsDisposed || Disposing)return;
-        if(measuring!=null)measuring.Cancel();
-        sizeGame=game;
-        if(game==null)return;
-        if(game.OriginalBytes>0) {
-            sizeLabel=CompressionRatio.Describe(game.OriginalBytes,game.PackedBytes);
-            return;
-        }
-        sizeLabel="正在计算…";
-        using(var request=new System.Threading.CancellationTokenSource()) {
-            measuring=request;
-            try {
-                await Task.Delay(150,request.Token);
-                long bytes=await Task.Run(()=>CompressionRatio.TryMeasure(game.Root,request.Token),request.Token);
-                if(request.IsCancellationRequested || IsDisposed)return;
-                sizeLabel=bytes>0?CompressionRatio.Format(bytes):"暂无数据";
-                Invalidate(new Rectangle(380,265,614,17));
-            } catch(OperationCanceledException) {}
-            finally {if(measuring==request)measuring=null;}
-        }
+            (option>1 && game.kind=="原版"?" + Crunch":"")+(bundles?" + Bundle":""))+(disk==""?"":" + "+disk);
     }
     void Hero(Graphics g) {
         var rect=new Rectangle(356,78,700,208); var state=g.Save();
@@ -260,8 +254,12 @@ public partial class Library {
             Ink.Write(g,game.engine+"   /   "+game.DisplayKind,small,new Rectangle(464,108,186,24),ink.Violet);
             Ink.Write(g,game.Title,heroFont,new Rectangle(462,133,185,42),ink.Text);
             string route=game.Shared?"公共 NW.js":game.Route();
-            Ink.Write(g,"启动入口    "+route,Font,new Rectangle(386,181,351,24),ink.Muted);
-            DrawCompressionBar(g,game.Ratio);
+            Ink.Write(g,"启动入口    "+route,Font,new Rectangle(386,181,264,24),ink.Muted);
+            if(diskStatus.Length>0){
+                Ink.Fill(g,ink.Paper,new Rectangle(650,181,170,25),10);
+                Ink.Write(g,diskStatus,small,new Rectangle(655,181,160,25),ink.Violet,true);
+            }
+            DrawCompressionBar(g,measuredRatio);
         }
     }
     void DrawCompressionBar(Graphics g,double? ratio) {
@@ -285,7 +283,7 @@ public partial class Library {
             using(var shine=new LinearGradientBrush(new Rectangle(left,y+2,right-left+skew,height-4),
                 ControlPaint.Light(tint,0.28f),ControlPaint.Dark(tint,0.12f),LinearGradientMode.Vertical))g.FillPolygon(shine,cell);
         }
-        Ink.Write(g,ratio.HasValue?ratio.Value.ToString("0.#")+"%":"未记录",small,new Rectangle(912,265,75,17),ink.Text,true);
+        Ink.Write(g,ratio.HasValue?ratio.Value.ToString("0.#")+"%":"—",small,new Rectangle(912,265,75,17),ink.Text,true);
     }
     void Section(Graphics g,string text,string glyph,int x,int y,string count=null) {
         Ink.Glyph(g,glyph,x+9,y+16,ink.Violet);
@@ -301,8 +299,8 @@ public partial class Library {
         var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
         g.DrawIcon(Icon,new Rectangle(25,19,40,40));
         Ink.Write(g,"Diffcut Tool",brand,new Rectangle(76,17,146,42),ink.Text);
-        Ink.Write(g,"v"+UpdateCheck.Current,small,new Rectangle(226,21,58,37),ink.Muted);
-        foreach(var r in new[]{new Rectangle(24,78,314,592),new Rectangle(356,302,700,214),new Rectangle(356,532,700,138)})
+        if(!Controls.ContainsKey("NewRelease")) Ink.Write(g,"v"+UpdateCheck.Display,small,new Rectangle(226,21,110,37),ink.Muted);
+        foreach(var r in new[]{new Rectangle(24,78,314,504),new Rectangle(356,302,700,214),new Rectangle(356,532,700,138)})
             Ink.Fill(g,ink.Paper,r,18,ink.Line);
         Section(g,"游戏库","book",46,92,list.SelectedIndices.Count>1?null:search.TextLength==0?games.Count.ToString():list.Items.Count+" / "+games.Count);
         Ink.Fill(g,ink.Field,new Rectangle(42,134,278,37),10);Ink.Glyph(g,"search",60,153,ink.Muted);

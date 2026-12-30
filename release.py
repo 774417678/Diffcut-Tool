@@ -12,8 +12,21 @@ engine = app / 'engine' / 'unityfs-container-portable'
 for required in ('python/python.exe', 'crunch/crunch_x64.exe', 'pack.py'):
     if not (engine / required).is_file():
         raise FileNotFoundError(engine / required)
+# The extension's exact file bytes are also checked by the media worker.
+import ast
+worker = ast.parse((app / "rpg/godot_av1.py").read_text("utf-8"))
+expected = next(ast.literal_eval(n.value) for n in worker.body if isinstance(n, ast.Assign)
+                and getattr(n.targets[0], "id", "") == "expected")
+for leaf, digest in expected.items():
+    file = app / "rpg/dct-godot" / leaf
+    if hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+        raise ValueError("Godot runtime digest mismatch: " + leaf)
 version = re.search(r'AssemblyVersion\("(\d+\.\d+\.\d+)\.0"\)', (project / 'Program.cs').read_text('utf8'))[1]
-archive = project / f'Diffcut-Tool-v{version}-Windows-x64.zip'
+info = re.search(r'AssemblyInformationalVersion\("([0-9.]+(?:demo)?)"\)', (project / 'Program.cs').read_text('utf8'))
+display = info[1] if info else version
+if display not in (version, version+'demo'):
+    raise ValueError("Windows version mismatch")
+archive = project / f'Diffcut-Tool-v{display}-Windows-x64.zip'
 subprocess.run([sys.executable, project / 'build.py'], check=True)
 # Keep the Unity extension with the portable Python runtime. Older installers
 # already support adding files to that runtime during a full update.

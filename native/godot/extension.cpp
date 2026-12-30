@@ -7,6 +7,9 @@
 #include <godot_cpp/classes/image_texture.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/audio_stream_wav.hpp>
+#include <godot_cpp/classes/audio_stream_ogg_vorbis.hpp>
+#include <godot_cpp/classes/audio_stream_playback.hpp>
+#include <godot_cpp/classes/audio_server.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 #include <dav1d/dav1d.h>
@@ -38,6 +41,38 @@ class DctAV1Playback: public VideoStreamPlayback{
     Bytes data,pixels;
     Ref<ImageTexture> texture;
     int width=0,height=0,count=0,rate=1,frame=-1,packet_no=0,offset=32;
+    // The optional trailer carries the original Vorbis packets, never a file path.
+    Ref<AudioStreamPlayback> sound;
+    int hz=0, sent=0;
+    PackedFloat32Array pending;
+    void sync_audio(double t){
+        if(sound.is_null())return;
+        pending.clear();
+        sent=int(t*hz);
+        sound->start(t);
+    }
+    void pump_audio(){
+        if(sound.is_null())return;
+        int goal=int(std::min(_get_length(),pos+0.12)*hz);
+        if(sent+hz/4<int(pos*hz))sync_audio(pos);
+        while(sent<goal){
+            if(pending.is_empty()){
+                auto samples=sound->mix_audio(1.0f,std::min(2048,goal-sent));
+                if(samples.is_empty())break;
+                pending.resize(samples.size()*2);
+                float *buf=pending.ptrw();
+                for(int i=0;i<samples.size();++i){
+                    buf[2*i]=samples[i].x;buf[2*i+1]=samples[i].y;
+                }
+            }
+            int frames=int(pending.size()/2);
+            int wrote=mix_audio(frames,pending,0);
+            if(wrote<=0)break;
+            sent+=wrote;
+            if(wrote<frames){pending=pending.slice(2*wrote);break;}
+            pending.clear();
+        }
+    }
     double pos=0;
     bool playing=false,paused=false;
     void reset(){
@@ -97,14 +132,25 @@ protected:
     static void _bind_methods(){}
 public:
     ~DctAV1Playback(){reset();}
-    void configure(const Bytes &bytes){
+    bool configure(const Bytes &bytes){
+        if(!memcmp(bytes.ptr()+28,"DCA1",4)){
+            auto size=num<uint32_t>(bytes.ptr()+bytes.size()-4);
+            if(size<32||size>bytes.size()-48)return false;
+            auto stream=AudioStreamOggVorbis::load_from_buffer(bytes.slice(bytes.size()-4-size,bytes.size()-4));
+            if(stream.is_null())return false;
+            stream->set_loop(false);
+            sound=stream->instantiate_playback();
+            hz=int(AudioServer::get_singleton()->get_mix_rate());
+            if(sound.is_null()||hz<=0||hz>384000)return false;
+        }
         data=bytes; U p=data.ptr();width=num<uint16_t>(p+12);height=num<uint16_t>(p+14);
         rate=num<uint32_t>(p+16);count=num<uint32_t>(p+24);
         pixels.resize(int64_t(width)*height*4);pixels.fill(0);
         texture=ImageTexture::create_from_image(Image::create_from_data(width,height,false,Image::FORMAT_RGBA8,pixels));
+        return true;
     }
-    void _stop() override{playing=false;paused=false;reset();}
-    void _play() override{paused=false;playing=true;if(!open()||!present(0))fail();}
+    void _stop() override{playing=false;paused=false;reset();if(sound.is_valid())sound->stop();}
+    void _play() override{paused=false;playing=true;if(!open()||!present(0))fail();else sync_audio(0);}
     bool _is_playing() const override{return playing;}
     void _set_paused(bool v) override{paused=v;}
     bool _is_paused() const override{return paused;}
@@ -115,16 +161,17 @@ public:
         t=std::clamp(t,0.,_get_length());
         int target=std::min(count-1,int(t*rate));
         if((!ctx||target<frame)&&!open()){fail();return;}
-        pos=t;if(!present(target))fail();
+        pos=t;if(!present(target))fail();else sync_audio(t);
     }
     void _update(double dt) override{
         if(!playing||paused||dt<0||!std::isfinite(dt))return;
         pos=std::min(pos+dt,_get_length());
         if(!present(std::min(count-1,int(pos*rate+1e-7)))){fail();return;}
+        pump_audio();
         if(pos+1e-8>=_get_length())playing=false;
     }
-    int32_t _get_channels() const override{return 0;}
-    int32_t _get_mix_rate() const override{return 0;}
+    int32_t _get_channels() const override{return hz?2:0;}
+    int32_t _get_mix_rate() const override{return hz;}
     void _set_audio_track(int32_t) override{}
     Ref<Texture2D> _get_texture() const override{return texture;}
 };
@@ -136,33 +183,34 @@ public:
     Bytes data;
     Ref<VideoStreamPlayback> _instantiate_playback() override{
         if(!ivf(data))return {};
-        Ref<DctAV1Playback> s;s.instantiate();s->configure(data);return s;
+        Ref<DctAV1Playback> s;s.instantiate();if(!s->configure(data))return {};return s;
     }
 };
 #include "assets.hpp"
+#include "gpu.hpp"
 class DctMediaLoader: public ResourceFormatLoader{
     GDCLASS(DctMediaLoader,ResourceFormatLoader)
     static int kind(const String &path){
         auto ext=path.get_extension();
-        if(ext!="ogv"&&ext!="ctex"&&ext!="oggvorbisstr")return 0;
+        if(ext!="ogv"&&ext!="ctex"&&ext!="oggvorbisstr"&&ext!="mp3str")return 0;
         auto f=FileAccess::open(path,FileAccess::READ);
         if(f.is_null()||f->get_length()<12)return 0;
         auto b=f->get_buffer(12);if(b.size()!=12)return 0;
         if(ext=="ogv"&&!memcmp(b.ptr(),"DKIF\0\0\x20\0AV01",12))return 1;
-        if(ext=="ctex"&&!memcmp(b.ptr(),"DCD1",4))return 2;
-        if(ext=="oggvorbisstr"&&!memcmp(b.ptr(),"DCO1",4))return 3;
+        if(ext=="ctex"&&!memcmp(b.ptr(),"DCG1",4))return 4; if(ext=="ctex"&&!memcmp(b.ptr(),"DCD1",4))return 2;
+        if((ext=="oggvorbisstr"||ext=="mp3str")&&!memcmp(b.ptr(),"DCO1",4))return 3;
         return 0;
     }
 protected:
     static void _bind_methods(){}
 public:
     PackedStringArray _get_recognized_extensions() const override{
-        PackedStringArray a;a.append("ogv");a.append("ctex");a.append("oggvorbisstr");return a;
+        PackedStringArray a;a.append("ogv");a.append("ctex");a.append("oggvorbisstr");a.append("mp3str");return a;
     }
     bool _handles_type(const StringName &) const override{return true;}
     bool _recognize_path(const String &p,const StringName &) const override{return kind(p)!=0;}
     String _get_resource_type(const String &p) const override{
-        switch(kind(p)){case 1:return "DctAV1";case 2:return "ImageTexture";case 3:return "AudioStreamWAV";default:return "";}
+        switch(kind(p)){case 1:return "DctAV1";case 4:return "CompressedTexture2D";case 2:return "ImageTexture";case 3:return "AudioStreamWAV";default:return "";}
     }
     Variant _load(const String &p,const String &,bool,int32_t) const override{
         int type=kind(p);
@@ -170,7 +218,7 @@ public:
         if(type==1&&ivf(bytes)){
             Ref<DctAV1> v; v.instantiate();v->data=bytes;v->set_file(p);return v;
         }
-        if(type==2)return diffcut(bytes);
+        if(type==4)return gpu_texture(bytes); if(type==2)return diffcut(bytes);
         if(type==3)return opus_clip(bytes);
         return ERR_FILE_CORRUPT;
     }
@@ -182,7 +230,7 @@ static void init(ModuleInitializationLevel level){
     GDREGISTER_CLASS(DctAV1);
     GDREGISTER_CLASS(DctMediaLoader);
     loader.instantiate();ResourceLoader::get_singleton()->add_resource_format_loader(loader,true);
-    UtilityFunctions::print("DCT_RUNTIME 1 AV1 dav1d ",dav1d_version());
+    UtilityFunctions::print("DCT_RUNTIME 2 GPU OPUS AV1 dav1d ",dav1d_version());
 }
 static void term(ModuleInitializationLevel level){
     if(level==MODULE_INITIALIZATION_LEVEL_SCENE && loader.is_valid()){

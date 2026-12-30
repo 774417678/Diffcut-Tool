@@ -87,7 +87,21 @@ def scan(path):
                 records.append((info,raw,stored,length,fields))
     reason='protected' if protected else 'unsupported' if extra or unknown else 'standard'
     stats=dict(archive=path.name,offset=base,bytes=size,files=count,protected=protected,unknown=unknown,tags=dict(extra),status=reason)
-    if reason!='standard':return stats,[]
+    if reason!='standard':
+        # Count only an explicit, structurally inconsistent notice candidate.
+        # Excluding it still requires the matching backend diagnostic.
+        if protected and not unknown and len(records)==1:
+            info,raw,stored,length,fields=records[0]
+            seg=fields.get(b'segm',b'')
+            if len(seg)==28 and len(info) in (22+length*2,24+length*2):
+                flags,off,n,m=struct.unpack('<IQQQ',seg)
+                label=info[22:22+length*2].decode('utf-16-le','replace')
+                if flags==0 and raw==stored and 0<n==m<raw:
+                    if label.startswith('$$$ This is a protected archive. $$$ '):
+                        stats['notice_candidate']='explicit'
+                    elif 'sen:' in extra and re.fullmatch('[0-9a-fA-F]{32}',label):
+                        stats['notice_candidate']='indexed'
+        return stats,[]
     rows=[];names=set();dirs=set();total=0
     for info,raw,stored,length,fields in records:
         if len(info)!=22+length*2:raise ValueError('文件名长度错误')

@@ -1,0 +1,1216 @@
+"""Standard unencrypted Godot PCK v3/v4 reader and media worker."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+from functools import lru_cache
+from pathlib import Path
+import base64
+import hashlib
+import io
+import json
+import mmap
+import os
+import re
+import shutil
+import struct
+import sys
+import tempfile
+
+import nw_runtime as nw
+from xp3 import safe_name
+
+CHUNK = 2 << 20
+VIDEO = {'.ogv', '.webm', '.mp4', '.m4v', '.mkv', '.avi', '.mov'}
+HEADER = struct.Struct('<4s5I2Q')
+RECORD = struct.Struct('<QQ16sI')
+BLOB_HDR = struct.Struct('<16sQ16s')
+# At dir_offset an encrypted directory is: count(u32) + FileAccessEncrypted blob.
+# Per-file encrypted entries start directly with a FileAccessEncrypted blob.
+
+PACK_DIR_ENCRYPTED = 1
+PACK_REL_FILEBASE = 2
+ENTRY_FILE_ENCRYPTED = 1
+ENTRY_FILE_REMOVAL = 2
+ENTRY_FILE_DELTA = 4
+MAX_DIR_BYTES = 128 << 20
+MAX_CONTAINER_SCAN_BYTES = 512 << 20
+MAX_DIRECTORY_TAIL_BYTES = 25
+
+
+def align16(n):
+    return (n + 15) & ~15
+
+
+def exact(stream, size):
+    data = stream.read(size)
+    if len(data) != size:
+        raise ValueError('PCK 数据截断')
+    return data
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One directory entry. ``offset`` is the absolute container position."""
+    name: str
+    offset: int
+    size: int
+    md5: str
+    flags: int = 0
+    stored_size: int = 0
+    relative_offset: int = 0
+
+    @property
+    def video(self):
+        return Path(self.name).suffix.lower() in VIDEO
+
+    @property
+    def encrypted(self):
+        return bool(self.flags & ENTRY_FILE_ENCRYPTED)
+
+
+def _path(raw, path_len):
+    if path_len <= 0 or path_len > 8192 or path_len % 4:
+        raise ValueError('PCK 路径长度无效')
+    if len(raw) != path_len:
+        raise ValueError('PCK 路径字段截断')
+    raw = raw.rstrip(b'\0')
+    if not raw or len(raw) > path_len:
+        raise ValueError('PCK 路径填充异常')
+    try:
+        name = raw.decode('utf-8')
+    except UnicodeDecodeError as exc:
+        raise ValueError('PCK 路径不是有效 UTF-8') from exc
+    if '\x00' in name:
+        raise ValueError('PCK 路径含 NUL')
+    return safe_name(name.removeprefix('res://'))
+
+
+def parse_entries(blob, count, version, offset_base=0, trailing_zero_limit=0, consumed_only=False):
+    """Parse a directory and store absolute container offsets in Entry.offset.
+
+    ``trailing_zero_limit`` is used for official embedded archives whose
+    8-byte aligned tail can leave 0..7 zero bytes after a plain directory.
+    None means accept arbitrary bytes after the declared record count.
+    """
+    rows, consumed = _parse_entries_core(blob, count, version, offset_base)
+    remaining = blob[consumed:]
+    if remaining and trailing_zero_limit is not None:
+        if trailing_zero_limit == 0 or len(remaining) > trailing_zero_limit or any(remaining):
+            raise ValueError('PCK 目录尾部异常：剩 %d 字节' % len(remaining))
+    return (rows, consumed) if consumed_only else rows
+
+
+def _parse_entries_core(blob, count, version, offset_base=0):
+    """Return (entries, consumed_bytes) for the exact directory record stream."""
+    if count < 0 or count > 250000:
+        raise ValueError('PCK 条目数越界')
+    if len(blob) > MAX_DIR_BYTES:
+        raise ValueError('PCK 目录超过 128 MiB')
+    pos = 0
+    rows = []
+    names, dirs = set(), set()
+    for index in range(count):
+        if pos + 4 > len(blob):
+            raise ValueError('PCK 目录条目截断')
+        path_len, = struct.unpack_from('<I', blob, pos)
+        pos += 4
+        if pos + path_len + RECORD.size > len(blob):
+            raise ValueError('PCK 路径或记录越界')
+        name = _path(blob[pos:pos + path_len], path_len)
+        pos += path_len
+        offset, size, md5, flags = RECORD.unpack_from(blob, pos)
+        pos += RECORD.size
+        if flags & ~(ENTRY_FILE_ENCRYPTED | ENTRY_FILE_REMOVAL | ENTRY_FILE_DELTA):
+            raise ValueError('PCK 含不支持的条目标志：' + name)
+        if flags & ENTRY_FILE_ENCRYPTED:
+            raise ValueError('不支持加密条目')
+        if flags & ENTRY_FILE_REMOVAL:
+            raise ValueError('不支持删除条目：' + name)
+        if flags & ENTRY_FILE_DELTA:
+            raise ValueError('不允许带 delta 标志的 PCK：' + name)
+        if offset + size > (1 << 64) - 1:
+            raise ValueError('PCK 条目偏移溢出：' + name)
+        key = name.casefold()
+        parts = key.split('/')
+        if len(parts) > 128:
+            raise ValueError('目录层级过深')
+        prefixes = {'/'.join(parts[:i]) for i in range(1, len(parts))}
+        if key in names or key in dirs or names & prefixes:
+            raise ValueError('PCK 文件或目录冲突：' + name)
+        names.add(key)
+        dirs.update(prefixes)
+        stored = size
+        if flags & ENTRY_FILE_ENCRYPTED:
+            if size > (1 << 63) - 1 or BLOB_HDR.size + align16(size) < BLOB_HDR.size:
+                raise ValueError('PCK 加密条目长度溢出：' + name)
+            stored = BLOB_HDR.size + align16(size)
+        rows.append(Entry(name, offset_base + offset, size, md5.hex(), flags, stored, offset))
+    return rows, pos
+
+
+def _normalize_header(raw, offset, archive_end, embedded=False):
+    magic, version, major, minor, patch, flags, base, directory = HEADER.unpack(raw)
+    if magic != b'GDPC':
+        raise ValueError('不是标准 GDPC 包，未读取条目')
+    if version not in (3, 4) or major != 4:
+        raise ValueError('仅支持 Godot 4 PCK v3 / v4')
+    if flags & PACK_DIR_ENCRYPTED:
+        raise ValueError('仅支持未加密标准 PCK')
+    if flags & ~(PACK_DIR_ENCRYPTED | PACK_REL_FILEBASE):
+        raise ValueError('PCK 含不支持的全局标志')
+    rel = archive_end - offset
+    if rel < 104 or not 104 <= base <= rel:
+        raise ValueError('PCK file_base 越界')
+    # Godot 4 adds pck_start_pos to both header fields for v3/v4, including
+    # officially executable-embedded archives. Entry offsets remain relative
+    # to file_base.
+    if not base <= directory <= rel - 4:
+        raise ValueError('PCK 目录偏移越界')
+    return dict(version=version, godot='%d.%d.%d' % (major, minor, patch), flags=flags,
+                file_base=offset + base, dir_offset=offset + directory,
+                bytes=archive_end, archive_offset=offset, archive_bytes=rel,
+                archive_end=archive_end, embedded=bool(embedded or offset),
+                relative_file_base=base, relative_dir_offset=directory)
+
+
+def _read_header_at(stream, offset, archive_end, embedded=False):
+    if offset < 0 or archive_end - offset < HEADER.size:
+        return None
+    stream.seek(offset)
+    raw = stream.read(HEADER.size)
+    if len(raw) != HEADER.size:
+        return None
+    try:
+        return _normalize_header(raw, offset, archive_end, embedded)
+    except (ValueError, struct.error):
+        return None
+
+
+def _valid_gdpc_header(data, offset, total_length):
+    """Compatibility helper: validate GDPC in a bytes-like object at ``offset``."""
+    if offset < 0 or offset + HEADER.size > len(data) or total_length > len(data):
+        return None
+    try:
+        return _normalize_header(bytes(data[offset:offset + HEADER.size]), offset, total_length, offset != 0)
+    except (ValueError, struct.error):
+        return None
+
+
+def _check_header(stream):
+    length = os.fstat(stream.fileno()).st_size
+    stream.seek(0)
+    magic = exact(stream, 4) if length >= 4 else b''
+    if magic == b'HCPK':
+        raise ValueError('检测到 HCPK 自定义 Godot 包，不是标准 GDPC，暂不支持')
+    if magic != b'GDPC':
+        raise ValueError('不是标准独立 GDPC 包，未读取条目')
+    stream.seek(0)
+    raw = exact(stream, HEADER.size)
+    return _normalize_header(raw, 0, length, False)
+
+
+def _directory_tail_kind(tail, archive_bytes=None, embedded=False):
+    """Validate the logical bytes after the final directory record.
+
+    The record parser establishes the exact logical end.  A standalone writer
+    may leave up to seven zero alignment bytes and/or a four-byte ``GDPC``
+    marker on either side of that alignment. An official embedded export adds
+    a second 8-byte alignment before its footer and includes those 0..7 zero
+    bytes in ``pck_size``, so embedded packages allow seven additional zero
+    bytes. Raw PE ``pck`` sections can then carry unrelated zero slack after
+    the chosen logical end; the caller trims that slack only when every byte
+    is zero. Non-zero unknown trailers are always rejected.
+    """
+    if not tail:
+        return 'eof'
+    if len(tail) > MAX_DIRECTORY_TAIL_BYTES:
+        raise ValueError('PCK 目录尾部异常')
+    pad_limit = 14 if embedded else 7
+    if len(tail) <= pad_limit and not any(tail):
+        return 'zero'
+    if tail == b'GDPC':
+        return 'marker'
+    if tail.startswith(b'GDPC'):
+        rest = tail[4:]
+        if rest and len(rest) <= pad_limit and not any(rest):
+            return 'marker-zero'
+    marker = tail.find(b'GDPC')
+    if 0 < marker <= 7 and not any(tail[:marker]):
+        rest = tail[marker + 4:]
+        if not rest:
+            return 'zero-marker'
+        if len(rest) <= pad_limit and not any(rest):
+            return 'zero-marker-zero'
+    raise ValueError('PCK 目录尾部异常')
+
+
+def _stream_all_zero(stream, start, end):
+    """Return True only for a readable all-zero half-open byte range."""
+    if end < start:
+        return False
+    pos = start
+    while pos < end:
+        stream.seek(pos)
+        chunk = stream.read(min(CHUNK, end - pos))
+        if not chunk or any(chunk):
+            return False
+        pos += len(chunk)
+    return True
+
+
+def _classic_index_tail(stream, header, records_end):
+    """Return the number of bytes after the final record.
+
+    ``records_end`` is produced by the exact record parser, so only a small
+    set of alignment/trailer forms may follow it. The archive end itself was
+    established by the standalone EOF or an official footer boundary.
+    """
+    archive_end = min(header['archive_end'], header['bytes'])
+    trailing = archive_end - records_end
+    if trailing < 0:
+        raise ValueError('PCK 目录尾部短于记录')
+    if trailing > MAX_DIRECTORY_TAIL_BYTES:
+        raise ValueError('PCK 目录尾部异常')
+    stream.seek(records_end)
+    tail = exact(stream, trailing) if trailing else b''
+    _directory_tail_kind(tail, header['archive_bytes'], bool(header.get('embedded')))
+    return trailing
+
+
+def _read_classic_index(stream, header):
+    """Read a plain directory using its actual record count, not file slack.
+
+    Godot records the entry count before the directory and ends standalone
+    archives with GDPC; embedded exports add zero alignment and a footer. The
+    record parser determines the exact end so unrelated PE section padding or
+    a footer is never parsed as another entry.
+    """
+    start = header['dir_offset']
+    stream.seek(start)
+    count, = struct.unpack('<I', exact(stream, 4))
+    if count > 250000:
+        raise ValueError('PCK 条目数越界')
+    remaining = header['bytes'] - start - 4
+    if remaining < 0 or remaining > MAX_DIR_BYTES + 64:
+        raise ValueError('PCK 目录超过 128 MiB')
+    blob = exact(stream, remaining)
+    rows, consumed = _parse_entries_core(blob, count, header['version'], header['file_base'])
+    records_end = start + 4 + consumed
+    tail_len = _classic_index_tail(stream, header, records_end)
+    if consumed + tail_len != len(blob):
+        raise ValueError('PCK 目录尾部长度不一致')
+    return rows, count
+
+
+def _validate_rows(rows, header, directory_start):
+    base = header['file_base']
+    spans = []
+    aliases = 0
+    seen = set()
+    for row in rows:
+        start = row.offset
+        end = start + row.stored_size
+        if start < base or start > directory_start:
+            raise ValueError('PCK 条目越界：' + row.name)
+        if row.stored_size and (end < start or end > directory_start):
+            raise ValueError('PCK 条目越界：' + row.name)
+        if row.stored_size:
+            # Deduplicated Godot packages may point several names at one
+            # complete payload.  Only an exact duplicate range is permitted;
+            # partial or mismatching overlaps remain rejected.
+            signature = (start, end, row.md5)
+            if signature in seen:
+                aliases += 1
+                continue
+            seen.add(signature)
+        spans.append((start, end, row.name))
+    end = base
+    for start, stop, name in sorted(spans):
+        if stop > start and start < end:
+            raise ValueError('PCK 数据区重叠：' + name)
+        if stop > start:
+            end = max(end, stop)
+    if aliases and sum(e.size for e in rows) > 32 * header['archive_bytes']:
+        raise ValueError('共享区间展开体积异常')
+    return end, aliases
+
+
+def _validate_directory_padding(stream, header, blob_end):
+    """Allow only zero alignment bytes, an optional marker or footer boundary."""
+    archive_end = min(header['archive_end'], header['bytes'])
+    if blob_end > archive_end:
+        raise ValueError('PCK 目录超出归档范围')
+    tail_len = archive_end - blob_end
+    if tail_len > MAX_DIRECTORY_TAIL_BYTES:
+        raise ValueError('PCK 目录尾部异常')
+    if not tail_len:
+        return blob_end
+    stream.seek(blob_end)
+    tail = exact(stream, tail_len)
+    _directory_tail_kind(tail, header['archive_bytes'], bool(header.get('embedded')))
+    return blob_end
+
+
+def _candidate_plausible(stream_or_data, h):
+    if h['archive_bytes'] < 128:
+        return False
+    tail = h['bytes'] - h['dir_offset']
+    if tail < 4:
+        return False
+    if not (h['flags'] & PACK_DIR_ENCRYPTED) and tail > MAX_DIR_BYTES + 64:
+        return False
+    if (h['flags'] & PACK_DIR_ENCRYPTED) and h['archive_offset'] and tail > (MAX_DIR_BYTES + 64):
+        return False
+    if isinstance(stream_or_data, (bytes, bytearray, mmap.mmap)):
+        raw = stream_or_data[h['dir_offset']:h['dir_offset'] + 4]
+    else:
+        stream_or_data.seek(h['dir_offset'])
+        raw = stream_or_data.read(4)
+    if len(raw) != 4:
+        return False
+    count, = struct.unpack('<I', raw)
+    if count > 250000:
+        return False
+    if not (h['flags'] & PACK_DIR_ENCRYPTED) and count == 0 and tail > 12:
+        return False
+    return True
+
+
+def _pe_pck_section(stream, total):
+    """Return raw (pointer, size) entries of PE sections named pck."""
+    if total < 0x40:
+        return []
+    stream.seek(0)
+    if stream.read(2) != b'MZ':
+        return []
+    stream.seek(0x3c)
+    pe, = struct.unpack('<I', exact(stream, 4))
+    if pe < 0 or pe + 24 > total:
+        return []
+    stream.seek(pe)
+    if exact(stream, 4) != b'PE\0\0':
+        return []
+    header = exact(stream, 20)
+    sections, = struct.unpack_from('<H', header, 2)
+    opt_size, = struct.unpack_from('<H', header, 16)
+    table = pe + 24 + opt_size
+    out = []
+    for i in range(min(sections, 96)):
+        at = table + i * 40
+        if at + 40 > total:
+            break
+        stream.seek(at)
+        raw = exact(stream, 40)
+        name = raw[:8].rstrip(b'\0').decode('latin1', 'replace')
+        vsize, vaddr, rsize, rptr = struct.unpack_from('<IIII', raw, 8)
+        if name == 'pck' and rptr and rptr < total:
+            out.append((rptr, min(rsize, total - rptr)))
+    return out
+
+
+def _find_archive_end(stream, header, upper_end, max_slack=7, embedded=True):
+    """Locate an archive end in ``[records_or_blob_end, upper_end]``.
+
+    Plain directories have an exact parsed record length. Encrypted
+    directories have an exact blob length derived from the authenticated
+    length field. A trailer may carry up to ``MAX_DIRECTORY_TAIL_BYTES`` of
+    legal zero / ``GDPC`` marker combinations. A raw PE section may also have
+    unrelated zero slack after that logical archive end. This helper is used
+    only for footerless PE sections; official footer archives use the footer's
+    own ``pck_size`` as an exact boundary.
+    """
+    if upper_end <= header['archive_offset'] + HEADER.size:
+        return None
+
+    if header['flags'] & PACK_DIR_ENCRYPTED:
+        return None
+    else:
+        # Plain directory: parse the exact record stream from dir_offset. The
+        # section may include zero slack, so feed the parser the available
+        # bytes and use the consumed count rather than guessing at EOF.
+        try:
+            start = header['dir_offset']
+            stream.seek(start)
+            count, = struct.unpack('<I', exact(stream, 4))
+            if count > 250000:
+                return None
+            available = min(MAX_DIR_BYTES, upper_end - start - 4)
+            if available < 0:
+                return None
+            blob = exact(stream, available)
+            rows, consumed = _parse_entries_core(blob, count, header['version'], header['file_base'])
+            records_end = start + 4 + consumed
+        except (ValueError, struct.error):
+            return None
+        if records_end > upper_end:
+            return None
+        records_kind = 'records'
+
+    # Prefer the longest legal trailer first. For a marker form, the marker
+    # must reappear only when the extra marker is contiguous with the original
+    # logical tail and every byte after it is zero slack.
+    longest = upper_end - records_end
+    for tail_len in range(min(MAX_DIRECTORY_TAIL_BYTES, longest), -1, -1):
+        end = records_end + tail_len
+        if end < records_end:
+            continue
+        h = dict(header)
+        h['archive_end'] = end
+        h['bytes'] = end
+        h['archive_bytes'] = end - header['archive_offset']
+        try:
+            if records_kind == 'blob':
+                _validate_directory_padding(stream, h, records_end)
+            else:
+                _classic_index_tail(stream, h, records_end)
+        except ValueError:
+            continue
+        if end < upper_end and not _stream_all_zero(stream, end, upper_end):
+            # Zero slack after the logical tail is allowed. Continue only if a
+            # longer preserved trailer could consume the non-zero byte.
+            continue
+        return h
+    return None
+
+
+def discover_pck(path):
+    """Locate a standalone GDPC or an executable-bound standard GDPC.
+
+    Returns normalized headers whose file_base/dir_offset are absolute offsets
+    in the containing file. Official v4/v3 exports append u64 pck_size + GDPC
+    and Windows also records a PE "pck" section. HCPK is never recognized.
+    """
+    path = Path(path).absolute()
+    if not nw.regular(path):
+        raise ValueError('需要普通文件')
+    total = path.stat().st_size
+    if total < HEADER.size:
+        return []
+    with path.open('rb') as stream:
+        head = exact(stream, 4)
+        if head == b'HCPK':
+            return []
+        if head == b'GDPC':
+            h = _read_header_at(stream, 0, total, False)
+            if h is not None and _candidate_plausible(stream, h):
+                return [h]
+            return []
+        if total >= 12 + HEADER.size and (head[:2] == b'MZ' or head[:4] == b'\x7fELF'):
+            # Official footer: [pck_start] ... [u64 pck_size]["GDPC"].
+            stream.seek(total - 4)
+            if stream.read(4) == b'GDPC':
+                stream.seek(total - 12)
+                ds, = struct.unpack('<Q', exact(stream, 8))
+                # pck_size spans from the GDPC header through alignment padding;
+                # the 12-byte footer itself is outside it.
+                archive_end = total - 12
+                start = archive_end - ds
+                if 0 <= start <= total and ds >= HEADER.size:
+                    h = _read_header_at(stream, start, archive_end, True)
+                    if h is not None and _candidate_plausible(stream, h):
+                        return [h]
+            found = []
+            # Windows PE "pck" section. The section's raw pointer can predate
+            # the actual GDPC start by 0..7 bytes. Official Godot 4.x layouts:
+            #   * embedded footer + PE section: the footer's u64 pck_size is
+            #     authoritative, and header['bytes'] = archive_end (above).
+            #   * a raw section without footer: section_end is the best upper
+            #     bound; trailing zero slack is trimmed by the tail validators
+            #     only when it matches allowed alignment. A non-zero slack
+            #     byte means this is not a trustworthy archive boundary.
+            for rptr, rsize in _pe_pck_section(stream, total):
+                section_end = min(total, rptr + rsize)
+                for delta in range(8):
+                    at = rptr + delta
+                    if at >= section_end or at >= total:
+                        continue
+                    h = _read_header_at(stream, at, section_end, True)
+                    if h is None or not _candidate_plausible(stream, h):
+                        continue
+                    # A raw PE section without an official footer is bounded
+                    # by the section's raw extent. The exact parser finds the
+                    # archive boundary inside it and accepts only a short
+                    # legal zero/marker tail; never leak arbitrary slack in.
+                    h = _find_archive_end(stream, h, section_end, 7, True)
+                    if h is not None and _candidate_plausible(stream, h):
+                        found.append(h)
+                        break
+            if found:
+                return found
+            # Custom embedders sometimes append GDPC without official footer.
+            if total <= MAX_CONTAINER_SCAN_BYTES:
+                with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                    pos = mm.find(b'GDPC')
+                    while pos >= 0:
+                        if pos:
+                            h = _valid_gdpc_header(mm, pos, total)
+                            if h is not None and _candidate_plausible(mm, h):
+                                found.append(h)
+                        pos = mm.find(b'GDPC', pos + 1)
+                if found:
+                    return found
+    return []
+
+
+class Pack:
+    def __init__(self, path, key=None, exe=None, auto_key=True):
+        self.path = Path(path).absolute()
+        if not nw.regular(self.path):
+            raise ValueError('需要普通 PCK 文件')
+        self.key = None
+        self.key_source = None
+        self.file_base = 0
+        with self.path.open('rb') as stream:
+            self.identity = self.signature(stream)
+            self.container_bytes = os.fstat(stream.fileno()).st_size
+            header = _check_header(stream)
+            self.file_base = header['file_base']
+            self._header = header
+            rows, count = self._load_index(stream, header, exe, auto_key)
+            self.info = self._info(header, rows, count, False, stream)
+        self.by_name = {e.name: e for e in rows}
+        self.entries = rows
+
+    @staticmethod
+    def signature(stream):
+        s = os.fstat(stream.fileno())
+        return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns
+
+    def check(self, stream):
+        if self.signature(stream) != self.identity:
+            raise ValueError('PCK 在处理期间发生变化')
+
+    def _load_index(self, stream, header, exe, auto_key):
+        if header['flags'] & PACK_DIR_ENCRYPTED:
+            raise ValueError('仅支持未加密的标准 PCK 目录')
+        rows, count = _read_classic_index(stream, header)
+        if any(e.encrypted for e in rows):
+            raise ValueError('不处理加密条目')
+        _validate_rows(rows, header, header['dir_offset'])
+        return rows, count
+
+    def _info(self, header, rows, count, embedded=False, stream=None):
+        videos = [r for r in rows if r.video]
+        encrypted = sum(1 for r in rows if r.encrypted)
+        samples = 0
+        layout_checked = False
+        info = dict(status='standard', version=header['version'], godot=header['godot'],
+                    flags=header['flags'], encrypted=bool(header['flags'] & PACK_DIR_ENCRYPTED),
+                    directory_encrypted=bool(header['flags'] & PACK_DIR_ENCRYPTED),
+                    file_encrypted=encrypted, encrypted_files=encrypted,
+                    files=count, bytes=header['archive_bytes'],
+                    unpacked_bytes=sum(r.size for r in rows),
+                    stored_bytes=sum(r.stored_size for r in rows), videos=len(videos),
+                    video_bytes=sum(r.size for r in videos),
+                    key_source=self.key_source, key_checked=self.key is not None,
+                    key_verified=dict(directory_md5=bool(header['flags'] & PACK_DIR_ENCRYPTED),
+                                      file_samples=samples, layout=layout_checked))
+        seen = set()
+        aliases = 0
+        for row in rows:
+            if row.stored_size:
+                signature = (row.offset, row.stored_size, row.md5)
+                if signature in seen:
+                    aliases += 1
+                else:
+                    seen.add(signature)
+        if aliases:
+            info['aliases'] = aliases
+        if embedded:
+            info.update(embedded=True, archive_offset=header['archive_offset'],
+                        archive_bytes=header['archive_bytes'], archive_end=header['archive_end'],
+                        bytes=self.container_bytes)
+        return info
+
+    def videos(self, names=None):
+        if names is None:
+            return [e for e in self.entries if e.video]
+        if not isinstance(names, list) or not names or len(set(names)) != len(names):
+            raise ValueError('请选择不重复的视频路径')
+        if any(name not in self.by_name or not self.by_name[name].video for name in names):
+            raise ValueError('视频路径不在清单中')
+        return [self.by_name[name] for name in names]
+
+    def _read_entry(self, stream, entry, output=None, verify=True):
+        stream.seek(entry.offset)
+        digest = hashlib.md5()
+        remaining = entry.size
+        while remaining:
+            block = exact(stream, min(CHUNK, remaining))
+            digest.update(block)
+            if output is not None:
+                output.write(block)
+            remaining -= len(block)
+        if verify and digest.hexdigest() != entry.md5:
+            raise ValueError('PCK MD5 校验失败：' + entry.name)
+        return entry.size
+
+    @property
+    def protected(self):
+        return bool(self.info['directory_encrypted'] or self.info['encrypted_files'])
+
+    def read_bytes(self, stream, entry):
+        data = io.BytesIO()
+        self._read_entry(stream, entry, data)
+        return data.getvalue()
+
+    def reopen(self, path):
+        return Pack(path, key=self.key, auto_key=False)
+
+    def offset(self, entry):
+        return entry.offset
+
+    def visit_videos(self, consumer, workdir, names=None, progress=None):
+        rows = self.videos(names)
+        total = sum(e.size for e in rows)
+        done = 0
+        with self.path.open('rb') as src:
+            self.check(src)
+            for i, entry in enumerate(rows, 1):
+                with tempfile.TemporaryDirectory(dir=workdir, prefix='.dt-video-') as tmp:
+                    p = Path(tmp) / ('input' + Path(entry.name).suffix.lower())
+                    with p.open('xb') as out:
+                        self._read_entry(src, entry, out)
+                    consumer(entry, p)
+                done += entry.size
+                if progress:
+                    progress(i, len(rows), done, total)
+            self.check(src)
+
+    def process(self, rows, stage=None, workers=4, progress=None):
+        ordered = sorted(rows, key=lambda e: e.offset)
+        total = sum(e.size for e in rows)
+        count = done = 0
+
+        def batch(group):
+            with self.path.open('rb') as src:
+                self.check(src)
+                for entry in group:
+                    if stage is None:
+                        self._read_entry(src, entry, None)
+                    else:
+                        target = stage / entry.name
+                        target.parent.mkdir(exist_ok=True, parents=True)
+                        with target.open('xb') as out:
+                            self._read_entry(src, entry, out)
+                self.check(src)
+            return len(group), sum(e.size for e in group)
+
+        with ThreadPoolExecutor(max_workers=max(1, min(8, workers))) as pool:
+            for start in range(0, len(rows), 1024):
+                group = ordered[start:start + 1024]
+                for n, size in pool.map(batch, [group[i:i + 32] for i in range(0, len(group), 32)]):
+                    count += n
+                    done += size
+                    if progress:
+                        progress(count, len(rows), done, total)
+        return dict(self.info, verified=count, verified_bytes=done)
+
+    def extract(self, dest, videos_only=False, names=None, **kwargs):
+        rows = self.videos(names) if videos_only else self.entries
+        if not rows:
+            raise ValueError('没有符合条件的条目')
+        dest = Path(dest).absolute()
+        if os.path.lexists(dest):
+            raise FileExistsError('输出已存在：' + str(dest))
+        for parent in dest.parents:
+            nw.directory(parent)
+        if sum(e.size for e in rows) > shutil.disk_usage(dest.parent).free:
+            raise ValueError('解包空间不足')
+        with tempfile.TemporaryDirectory(dir=dest.parent, prefix='.dt-pck-') as tmp:
+            stage = Path(tmp) / 'out'
+            stage.mkdir()
+            result = self.process(rows, stage, **kwargs)
+            stage.rename(dest)
+        return result
+
+
+def transfer(stream, row, output=None, key=None, verify=True):
+    if row.encrypted: raise ValueError("不处理加密条目")
+    stream.seek(row.offset)
+    remaining = row.size
+    digest = hashlib.md5()
+    while remaining:
+        block = exact(stream, min(CHUNK, remaining))
+        digest.update(block)
+        if output is not None:
+            output.write(block)
+        remaining -= len(block)
+    if verify and digest.hexdigest() != row.md5:
+        raise ValueError('PCK MD5 校验失败：' + row.name)
+
+
+def _rewrite_blocks(pack, target, *, replacements=None, added=None, deduplicate=False):
+    """Write to a private staging file. Keep original path bytes, flags, gaps and trailer."""
+    header = pack._header
+    if pack.info.get('embedded') or header['archive_offset'] or pack.info.get('aliases'):
+        raise ValueError('需要未共享数据区的独立 PCK')
+    replacements = replacements or {}
+    added = added or {}
+    if deduplicate and (replacements or added):
+        raise ValueError('须先变换媒体，再按成品内容去重')
+    if set(added) & pack.by_name.keys() or not set(replacements) <= pack.by_name.keys():
+        raise ValueError('回封资源路径冲突或不存在')
+    base, directory = header['file_base'], header['dir_offset']
+    with pack.path.open('rb') as src, target.open('xb') as dst:
+        pack.check(src)
+        src.seek(directory+4)
+        records = bytearray(exact(src, header['archive_end']-directory-4))
+        fields = {}
+        pos = 0
+        for row in pack.entries:
+            pos += 4 + struct.unpack_from('<I', records, pos)[0]
+            fields[row.name] = pos
+            pos += RECORD.size
+        if not pack.info['directory_encrypted']:
+            tail = records[pos:]
+            del records[pos:]
+        if pos != len(records):
+            raise ValueError('PCK 目录长度不一致')
+
+        def copy(stop):
+            while src.tell() < stop:
+                dst.write(exact(src, min(CHUNK, stop-src.tell())))
+
+        def identical(a, b):
+            # Different IVs do not imply different content. Never share across flags.
+            if a.encrypted:
+                return pack.read_bytes(src, a) == pack.read_bytes(src, b)
+            for i in range(0, a.size, CHUNK):
+                n = min(CHUNK, a.size-i)
+                src.seek(a.offset+i)
+                left = exact(src, n)
+                src.seek(b.offset+i)
+                if left != exact(src, n):
+                    return False
+            return True
+
+        src.seek(0)
+        first = {}
+        duplicates = saved = 0
+        budget = pack.info['bytes'] - (pack.info['unpacked_bytes']+31)//32
+        for row in sorted(pack.entries, key=lambda e: (e.offset, e.stored_size)):
+            field = fields[row.name]
+            offset = row.offset-base-saved
+            if row.name in replacements:
+                copy(row.offset)
+                data = Path(replacements[row.name]).read_bytes()
+                RECORD.pack_into(records, field, offset, len(data), hashlib.md5(data).digest(), row.flags)
+                block = data
+                pad = (row.stored_size-len(block)) % 16
+                dst.write(block)
+                dst.write(bytes(pad))
+                saved += row.stored_size-len(block)-pad
+                src.seek(row.offset+row.stored_size)
+                continue
+            if not row.stored_size and row.offset < src.tell():
+                offset = dst.tell()-base
+            elif deduplicate and row.stored_size >= 16:
+                signature = row.flags, row.size, row.md5
+                if signature not in first:
+                    first[signature] = row, offset
+                else:
+                    previous, shared = first[signature]
+                    gain = row.stored_size//16*16
+                    copy(row.offset)
+                    if saved+gain <= budget and identical(previous, row):
+                        offset = shared
+                        saved += gain
+                        duplicates += 1
+                        dst.write(bytes(row.stored_size-gain))
+                        src.seek(row.offset+row.stored_size)
+                    else:
+                        src.seek(row.offset)
+            struct.pack_into('<Q', records, field, offset)
+        copy(directory)
+        if dst.tell() != directory-saved:
+            raise ValueError('PCK 数据区偏移错误')
+        for name, data in added.items():
+            path = name.encode('utf8')
+            path += bytes(-len(path) % 4)
+            dst.write(bytes(-dst.tell() % 16))
+            records.extend(struct.pack('<I', len(path))+path)
+            records.extend(RECORD.pack(dst.tell()-base, len(data), hashlib.md5(data).digest(), 0))
+            dst.write(data)
+        new_directory = dst.tell()
+        dst.write(struct.pack('<I', len(pack.entries)+len(added)))
+        dst.write(records)
+        dst.write(tail)
+        dst.seek(32)
+        dst.write(struct.pack('<Q', new_directory))
+        pack.check(src)
+    return duplicates, saved
+
+
+def _compact_blocks(pack, target):
+    return _rewrite_blocks(pack, target, deduplicate=True)
+
+
+def compact(pack, dest, workers, webp, method, quality, cache, progress, deduplicate=True):
+    if pack.info.get('aliases'):
+        raise ValueError('已共享数据的 PCK 可读取和导出，重新裁剪请使用原包')
+    if pack.info.get('embedded'):
+        raise ValueError('嵌入 EXE/PE/ELF 的 Godot PCK 暂不支持压缩/重封')
+    if type(deduplicate) is not bool:
+        raise ValueError('deduplicate 应为布尔值')
+    if type(workers) is not int or not 1 <= workers <= 16 or type(webp) is not bool:
+        raise ValueError('Godot 并发数应为 1–16，webp 应为布尔值')
+    if not dest or Path(dest).suffix.lower() != '.pck':
+        raise ValueError('需要新的 .pck 输出路径')
+    target = Path(dest).absolute()
+    if os.path.lexists(target):
+        raise FileExistsError(target)
+    for parent in target.parents:
+        nw.directory(parent)
+    if shutil.disk_usage(target.parent).free < pack.info['bytes']*(2 if webp else 1):
+        raise OSError('PCK 暂存空间不足')
+
+    def phase(label):
+        def tick(n, count, done, total):
+            if progress and (n == count or n % (32*max(1, count//384)) == 0):
+                print(json.dumps(dict(event='progress', phase=label, completed=n, total=count)), flush=True)
+        return tick
+
+    pack.process(pack.entries, workers=workers, progress=phase('源包校验'))
+    names = []
+    if webp and pack.info['version'] == 4 and pack.info['godot'].startswith('4.7.'):
+        with pack.path.open('rb') as src:
+            pack.check(src)
+            for e in sorted(pack.entries, key=lambda e: e.offset):
+                if e.name.lower().endswith('.ctex') and 81 <= e.size <= 64 << 20:
+                    if e.encrypted:
+                        marker = pack.read_bytes(src, e)[64:72]
+                    else:
+                        src.seek(e.offset+64)
+                        marker = exact(src, 8)
+                    if marker == b'WEBPVP8L':
+                        names.append(e.name)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix='.dt-compact-') as temp:
+        work = Path(temp)
+        current = pack
+        changes = {}
+        if names:
+            from godot_webp import compress
+            path = work/'images.pck'
+            result = compress(pack, str(path), names, workers, cache=cache, method=method,
+                              quality=quality, progress=phase('无损 WebP'))
+            if result['count']:
+                current = pack.reopen(path)
+                changes = {r['name']: r['ctex_sha256'] for r in result['entries'] if r['saved']}
+                if list(current.by_name) != list(pack.by_name):
+                    raise ValueError('贴图回封后路径不符')
+                with current.path.open('rb') as stream:
+                    for e in current.entries:
+                        if e.name in changes:
+                            if hashlib.sha256(current.read_bytes(stream, e)).hexdigest() != changes[e.name]:
+                                raise ValueError('贴图回封摘要不符')
+                        elif e.md5 != pack.by_name[e.name].md5 or e.size != pack.by_name[e.name].size:
+                            raise ValueError('未选条目发生变化')
+        out = work/'out.pck'
+        duplicates, dedup = _compact_blocks(current, out) if deduplicate else (0, 0)
+        if not duplicates:
+            out.unlink(missing_ok=True)
+            shutil.copyfile(current.path, out)
+        check = current.reopen(out)
+        if (list(current.by_name) != list(check.by_name) or
+                check.info['flags'] != current.info['flags'] or check.info.get('aliases', 0) != duplicates or
+                any((a.size, a.md5, a.flags) != (b.size, b.md5, b.flags)
+                    for a, b in zip(current.entries, check.entries)) or
+                check.info['bytes'] != current.info['bytes']-dedup):
+            raise ValueError('去重后清单或体积不符')
+        report = check.process(check.entries, workers=workers, progress=phase('成品复核'))
+        with pack.path.open('rb') as src:
+            pack.check(src)
+        before, after = pack.info['bytes'], check.info['bytes']
+        if os.path.lexists(target):
+            raise FileExistsError(target)
+        out.rename(target)
+    return dict(format='godot-pck-1', files=pack.info['files'], verified=report['verified'],
+                deduplicate=deduplicate, duplicates=duplicates, dedup_saved=dedup, webp=len(changes), candidates=len(names),
+                directory_encrypted=check.info['directory_encrypted'], encrypted_files=check.info['encrypted_files'],
+                webp_saved=before-current.info['bytes'], before=before, after=after, saved=before-after)
+
+
+def compact_media(pack, dest, workers, webp, method, webp_quality, cache, progress, deduplicate,
+                  video_mode, quality, av1_preset, av1_crf, audio, opus_rate, lossy_ctex=0, mp3_opus=False, texture_delta=False, embedded_source=False):
+    """Transcode before CTEX and block sharing. Never edit an existing game or its runtime."""
+    if pack.info.get('aliases'):
+        raise ValueError('已共享数据的 PCK 可读取和导出，重新裁剪请使用原包')
+    if pack.info.get('embedded'):
+        raise ValueError('嵌入 EXE/PE/ELF 的 Godot PCK 暂不支持压缩/重封')
+    if video_mode not in (None, 'keep', 'inter', 'av1') or type(audio) is not bool:
+        raise ValueError('无效的 Godot 媒体设置')
+    if dest and os.path.lexists(dest):raise FileExistsError(dest)
+    if not dest or Path(dest).suffix.lower() != '.pck':
+        raise ValueError('需要新的 .pck 输出路径')
+    if type(workers) is not int or not 1 <= workers <= 16 or type(webp) is not bool or type(deduplicate) is not bool:
+        raise ValueError('无效的 Godot 压缩参数')
+    target = Path(dest).absolute()
+    for parent in target.parents:
+        nw.directory(parent)
+    videos = [e.name for e in pack.videos() if e.name.lower().endswith('.ogv')]
+    notes = []
+    stats = dict(video_mode=video_mode or 'keep', av1_preset=av1_preset, av1_crf=av1_crf,
+                 quality=quality, audio=audio, opus_rate=opus_rate, videos=0, soundtracks=0, voices=0,
+                 audio_files=sum(e.name.endswith(('.mp3str','.oggvorbisstr','.sample')) for e in pack.entries),
+                 runtime_bytes=0, notes=notes, skipped={})
+    def tick(label):
+        def report(n,total,*args):
+            if progress and (n==total or n % max(1,total//20)==0):
+                print(json.dumps(dict(event='progress',phase=label,completed=n,total=total)),flush=True)
+        return report
+    if video_mode in ('inter','av1') and not videos:
+        notes.append('未找到 OGV 视频')
+    extension_ok = pack.info['version']==4 and pack.info['godot'].startswith('4.7.')
+    from godot_gpu import prepare as gpu_prepare, supported
+    from godot_av1 import lib
+    from godot_voice import discover
+    # A standalone archive need not have a sibling executable.
+    exe = pack.path.with_suffix('.exe')
+    capable = supported(pack,lib) and (embedded_source or (exe.exists() and nw.regular(exe)))
+    voices=bool(audio and capable and discover(pack))
+    gpu=webp and capable
+    stats.update(gpu=0,gpu_saved=0,gpu_candidates=0,voice_saved=0,skipped_voices=0)
+    if (audio or webp) and not capable:notes.append('缺少同名 EXE 或扩展 ABI 不兼容，保留 GPU 与配音')
+    av1 = video_mode=='av1' and bool(videos)
+    inter = video_mode=='inter' and bool(videos)
+    if type(lossy_ctex)!=int or not 0<=lossy_ctex<=100 or type(mp3_opus)!=bool or type(texture_delta)!=bool:
+        raise ValueError('Godot 增强参数无效')
+    native=bool(audio and mp3_opus and pack.info['version']==3 and
+                pack.info['godot'].startswith('4.6.') and not pack.protected)
+    enhanced=lossy_ctex or (mp3_opus and audio and not native) or (texture_delta and deduplicate)
+    if enhanced and not extension_ok:
+        notes.append('增强压缩仅适用于 Godot 4.7 PCK v4')
+        enhanced=False
+    if audio and not native and not voices and not (enhanced and mp3_opus):
+        notes.append('没有可用的非循环 Vorbis 配音映射')
+    if av1 and not extension_ok:
+        notes.append('AV1 需要 Godot 4.7 独立 PCK v4，已保留原资源')
+        av1 = False
+    if gpu or av1 or voices or inter or enhanced or native:
+        tick('媒体处理前校验')(0,1)
+        pack.process(pack.entries, workers=workers, progress=tick('媒体处理前校验'))
+    with tempfile.TemporaryDirectory(dir=target.parent,prefix='.dt-media-') as tmp:
+        work=Path(tmp)
+        release=work/'media'
+        current=pack
+        runtime=[]
+        extra={}
+        if native:
+            from godot_mp3_native import prepare
+            native_files,counts=prepare(pack,work,workers)
+            stats.update(counts)
+            notes.append('4.6 原生 MP3 %d/%d，保留原因 %s'%(counts['native_mp3'],counts['native_total'],counts['native_skipped']))
+            if native_files:
+                from godot_pck import _rewrite_blocks
+                native_path=work/'native.pck'
+                _rewrite_blocks(pack,native_path,replacements=native_files)
+                current=pack.reopen(native_path)
+                current.process(current.entries,workers=workers)
+        if enhanced:
+            from godot_plus import prepare_media
+            extra,details=prepare_media(pack,work,workers,lossy_ctex,opus_rate if mp3_opus and audio else 0,
+                                        texture_delta and deduplicate,tick)
+            stats.update(details)
+            need_runtime=bool(details['mp3'] or details['image_delta'])
+            if extra and not (av1 or voices or need_runtime):
+                from godot_pck import _rewrite_blocks
+                changed=work/'changed.pck'
+                _rewrite_blocks(pack,changed,replacements=extra)
+                current=pack.reopen(changed)
+                current.process(current.entries,workers=workers)
+                extra={}
+            notes.append('MP3 转 Opus %d/%d，CTEX 有损 %d，差分 %d'%(details['mp3'],details['mp3_total'],details['lossy_ctex'],details['image_delta']))
+        if gpu:
+            textures=gpu_prepare(current,work,workers,progress,stats)
+            if set(textures)&set(extra):raise ValueError('GPU 重复替换')
+            extra.update(textures)
+        if av1 or voices or extra:
+            from godot_av1 import convert,expected,digest
+            tick('AV1 视频' if av1 else 'Opus 配音')(0,len(videos) if av1 else 1)
+            info=convert(current,release,videos if av1 else [],workers,progress,av1_preset,av1_crf,
+                         opus_rate if voices else None,None,'av1' if av1 else None,quality,
+                         extra=extra,embedded_source=embedded_source or current.path!=pack.path)
+            stats.update(voices=info.get('voices',0),soundtracks=info.get('soundtracks',0),
+                         voice_saved=info.get('voice_saved',0),skipped=info.get('skipped',{}),
+                         skipped_voices=info.get('skipped_voices',0))
+            stats['videos']=info['count']-stats['voices']-len(extra)
+            if voices and not stats['voices']:
+                notes.append('没有符合格式和节省要求的配音，保留原音频')
+            if info['count']:
+                current=pack.reopen(release/pack.path.name)
+                for key,sha in expected.items():
+                    if key=='dct.gdextension':continue
+                    f=release/key
+                    if digest(f)!=sha:raise ValueError('播放扩展校验失败')
+                    to=target.parent/key
+                    if os.path.lexists(to):
+                        if not nw.regular(to) or digest(to)!=sha:raise FileExistsError('播放组件同名冲突 '+key)
+                    else:
+                        stats['runtime_bytes']+=f.stat().st_size
+                        runtime.append((f,to))
+        if inter:
+            from godot_video import compress
+            from delta import audio_encoder
+            ff=audio_encoder()
+            if not ff:raise ValueError('Theora 需要 FFmpeg')
+            path=work/'theora.pck'
+            tick('Theora 帧间')(0,len(videos))
+            info=compress(current.path,path,names=videos,ff=ff,quality=quality,workers=workers,
+                          progress=tick('Theora 帧间'),pack=current,theora_mode='inter')
+            stats.update(videos=info['count'],soundtracks=info['soundtracks'],skipped=info['skipped'])
+            if info['count']:current=pack.reopen(path)
+        if stats['skipped']:
+            notes.append('跳过 %d 段视频，首项原因是%s'%(len(stats['skipped']),next(iter(stats['skipped'].values()))))
+        report=compact(current,work/'result.pck',workers,webp,method,webp_quality,cache,progress,deduplicate)
+        with pack.path.open('rb') as src:pack.check(src)
+        before=pack.info['bytes']
+        report.update(before=before,saved=before-report['after'],media_saved=before-current.info['bytes'],
+                      workers=workers,webp_method=method,webp_quality=webp_quality,**stats)
+        moved=[]
+        try:
+            for f,to in runtime:
+                if os.path.lexists(to):raise FileExistsError(to)
+                f.rename(to)
+                moved.append(to)
+            if os.path.lexists(target):raise FileExistsError(target)
+            (work/'result.pck').rename(target)
+        except Exception:
+            for to in moved:to.unlink(missing_ok=True)
+            raise
+        return report
+
+
+def _open_pack(path, key=None, exe=None, auto_key=True):
+    path = Path(path).absolute()
+    if not nw.regular(path):
+        raise ValueError('需要普通文件')
+    candidates = discover_pck(path)
+    if not candidates:
+        return Pack(path, key=key, exe=exe, auto_key=auto_key)
+    total = path.stat().st_size
+    candidates.sort(key=lambda h: (h['archive_end'] in (total, total - 12), h['archive_bytes']), reverse=True)
+    h = candidates[0]
+    if h['archive_offset'] == 0:
+        return Pack(path, key=key, exe=exe, auto_key=auto_key)
+    return PackBound(path, h, key=key, exe=exe, auto_key=auto_key)
+
+
+class PackBound(Pack):
+    """A standard GDPC archive embedded in an executable or another container."""
+
+    def __init__(self, path, header, key=None, exe=None, auto_key=True):
+        self.path = Path(path).absolute()
+        if not nw.regular(self.path):
+            raise ValueError('需要普通文件')
+        self.key = None
+        self.key_source = None
+        self.file_base = header['file_base']
+        self._header = header
+        self._container_header = header
+        with self.path.open('rb') as stream:
+            self.identity = self.signature(stream)
+            self.container_bytes = os.fstat(stream.fileno()).st_size
+            rows, count = self._load_index(stream, header, exe or self.path, auto_key)
+            self.info = self._info(header, rows, count, True, stream)
+        self.by_name = {e.name: e for e in rows}
+        self.entries = rows
+
+
+def inspect_file(path):
+    """Probe a standalone or executable-bound standard Godot v3/v4 archive."""
+    path = Path(path).absolute()
+    if not nw.regular(path):
+        raise ValueError('需要普通文件')
+    with path.open('rb') as stream:
+        head = stream.read(4)
+    if head == b'HCPK':
+        raise ValueError('检测到 HCPK 自定义 Godot 包，不是标准 GDPC，暂不支持')
+    candidates = discover_pck(path)
+    if not candidates:
+        return Pack(path).info
+    total = path.stat().st_size
+    candidates.sort(key=lambda h: (h['archive_end'] in (total, total - 12), h['archive_bytes']), reverse=True)
+    h = candidates[0]
+    pack = Pack(path) if h['archive_offset'] == 0 else PackBound(path, h)
+    return pack.info
+
+
+def dispatch(action, path, dest=None, names=None, workers=4, progress=False, quality=6, theora_mode='intra', cache=None, av1_preset=8, av1_crf=35, webp_method=5, webp_quality=90, all_ogv=False, opus_rate=32, voice_names=None, video_mode=None, key=None, exe=None, webp=True, deduplicate=True, audio=False, replacements=None, lossy_ctex=0, mp3_opus=False, texture_delta=False):
+    pack = _open_pack(path, key=key, exe=exe)
+    if pack.info.get('aliases') and action not in ('probe', 'list', 'videos', 'verify', 'extract', 'stage-videos'):
+        raise ValueError('已共享数据的 PCK 可读取和导出，重新裁剪请使用原包')
+    rebuild_actions = ('compact', 'compress-media', 'compress-voice', 'compress-av1', 'compress-webp', 'compress-videos')
+    if action in rebuild_actions and pack.info.get('embedded'):
+        raise ValueError('嵌入 EXE/PE/ELF 的 Godot PCK 暂不支持压缩/重封')
+    if action == 'compact':
+        if names is not None or all_ogv:
+            raise ValueError('compact 只处理完整 PCK')
+        return compact_media(pack, dest, workers, webp, webp_method, webp_quality, cache, progress,
+                             deduplicate, video_mode, quality, av1_preset, av1_crf, audio, opus_rate, lossy_ctex, mp3_opus, texture_delta)
+    if all_ogv:
+        if all_ogv is not True or action not in ('compress-av1', 'compress-videos', 'compress-media') or names is not None:
+            raise ValueError('all_ogv 仅用于回封视频，不能与清单同时使用')
+        names = [e.name for e in pack.videos() if Path(e.name).suffix.lower() == '.ogv']
+        if not names and action != 'compress-media':
+            return dict(count=0, skipped={})
+    if action == 'compress-media':
+        if video_mode not in ('av1', 'inter', 'intra') or names is None:
+            raise ValueError('需要视频配置和清单')
+        from godot_av1 import convert
+        return convert(pack, dest, names, workers, progress, av1_preset, av1_crf, opus_rate, voice_names, video_mode, quality)
+    if action == 'compress-voice':
+        from godot_av1 import convert
+        return convert(pack, dest, [], workers, progress, voice_rate=opus_rate, voice_names=names)
+    if action == 'compress-av1':
+        from godot_av1 import convert
+        return convert(pack, dest, names, workers, progress, av1_preset, av1_crf)
+    if action == 'probe':
+        return pack.info
+    if action in ('list', 'videos'):
+        rows = pack.entries if action == 'list' else pack.videos(names)
+        return dict(pack.info, entries=[asdict(e) for e in rows])
+
+    def report(n, count, done, total):
+        print(json.dumps(dict(event='progress', completed=n, total=count,
+                              completed_bytes=done, total_bytes=total)), flush=True)
+
+    options = dict(workers=workers, progress=report if progress else None)
+    if cache is not None and action != 'compress-webp':
+        raise ValueError('cache 仅用于 compress-webp')
+    if action == 'compress-webp':
+        from godot_webp import compress
+        def phase(label):
+            def tick(n, count, done, total):
+                print(json.dumps(dict(event='progress', phase=label, completed=n, total=count,
+                                      completed_bytes=done, total_bytes=total)), flush=True)
+            return tick if progress else None
+        return compress(pack, dest, names, workers, cache=cache, method=webp_method, quality=webp_quality, progress=phase('encode'), verify_progress=phase('verify'))
+    if action == 'compress-videos':
+        from delta import audio_encoder
+        from godot_video import compress
+        ff = audio_encoder()
+        if not ff:
+            raise FileNotFoundError('未找到 FFmpeg，请检查 tools/ffmpeg 或 PATH')
+        def phase(label):
+            def tick(n, count, done, total):
+                print(json.dumps(dict(event='progress', phase=label, completed=n, total=count,
+                                      completed_bytes=done, total_bytes=total)), flush=True)
+            return tick if progress else None
+        return compress(path, dest, names=names, ff=ff, quality=quality, workers=workers, theora_mode=theora_mode,
+                        progress=phase('encode'), verify_progress=phase('verify'), pack=pack)
+    if action == 'verify':
+        return pack.process(pack.entries, **options)
+    if action in ('extract', 'stage-videos'):
+        if action == 'extract' and names is not None:
+            raise ValueError('指定视频请使用 stage-videos')
+        return pack.extract(dest, action == 'stage-videos', names, **options)
+    raise ValueError('未知 Godot 操作')
+
+
+if __name__ == '__main__':
+    try:
+        result = dispatch(**json.loads(sys.stdin.readline().lstrip('\ufeff')))
+        print(json.dumps(result, ensure_ascii=False))
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)

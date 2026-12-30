@@ -26,14 +26,24 @@ internal static class NtfsCompression {
     [DllImport("kernel32.dll",SetLastError=true)]
     static extern bool GetFileInformationByHandleEx(SafeFileHandle file,int infoClass,out FileStandardInfo info,int size);
 
+    internal static bool Supported(string drive) {
+        uint a,b,c,d;
+        return GetDiskFreeSpaceW(drive,out a,out b,out c,out d) && a*b>0 && a*b<=4096;
+    }
+    internal static void Toggle(FileStream stream,bool enable) {
+        ushort fmt=(ushort)(enable?1:0);
+        int returned;
+        if(!DeviceIoControl(stream.SafeFileHandle,SetCompression,ref fmt,2,IntPtr.Zero,0,out returned,IntPtr.Zero))
+            throw new IOException((enable?"启用":"解除")+" NTFS 失败，Windows "+Marshal.GetLastWin32Error());
+    }
     internal sealed class Result {
-        internal int Count,Failed,Existing;
+        internal int Count,Failed,Existing,Other;
         internal long Saved;
         internal string Skip;
         internal string Describe() {
             if(Skip!=null)return "NTFS 压缩已跳过  ·  "+Skip;
             return "NTFS 压缩  "+Count+" 个文件"+(Existing>0?"  ·  已压缩 "+Existing+" 个":"")+"  ·  预计节省磁盘空间 "+CompressionRatio.Format(Saved)
-                +(Failed>0?"  ·  "+Failed+" 个文件无法压缩，保留原样":"");
+                +(Other>0?" · 跳过其他压缩 "+Other+" 项":"")+(Failed>0?"  ·  "+Failed+" 个文件无法压缩，保留原样":"");
         }
     }
 
@@ -54,6 +64,9 @@ internal static class NtfsCompression {
             bool compressedFile=(file.Attributes & FileAttributes.Compressed)!=0;
             if(release && !compressedFile)return;
             if(!release && (size==0 || (file.Attributes & (FileAttributes.Encrypted|FileAttributes.SparseFile))!=0))return;
+            if(!release && !compressedFile && DiskLayer.State(file.FullName)>0){
+                Interlocked.Increment(ref result.Other);return;
+            }
             if(!release && compressedFile) {
                 // Include files from a previous interrupted run in the size receipt.
                 Interlocked.Increment(ref result.Existing);
@@ -102,7 +115,7 @@ internal static class NtfsCompression {
                     Compress(file,sectors*bytes,result,entry!=null);
             });
             token.ThrowIfCancellationRequested();
-            if(entry!=null && result.Failed==0)Compress(entry,sectors*bytes,result,true);
+            if(entry!=null)Compress(entry,sectors*bytes,result,true);
         } catch(IOException ex) { result.Skip=ex.Message; }
           catch(UnauthorizedAccessException ex) { result.Skip=ex.Message; }
         return result;

@@ -28,9 +28,9 @@ internal sealed class ExportDialog : Form {
         bool canMigrate=processed && selected.Where(Processed).All(g=>g.HasDelta);
         int height=processed?584:rpg?258:218;
         ClientSize=new Size(590,height);
-        Note(batch?"已选择 "+selected.Length+" 个游戏  ·  Kiri、RGSS 和 Unity 差分自动还原，普通游戏直接复制":game.engine+"   /   "+game.name,20,"accent");
+        Note(batch?"已选择 "+selected.Length+" 个游戏  ·  Kiri 导出保留转码版，RGSS 和 Unity 差分自动还原":game.engine+"   /   "+game.name,20,"accent");
         if(rgss) {
-            Note(game.kind=="Kiri LZ4"?"还原完整 XP3 / PIMG，导出独立版，包含本地存档。":game.kind=="Unity Delta"?"完整还原 Unity 资源并导出独立运行版。":"还原 RGSS 资源并导出独立运行版，包含本地存档。",60,"dim");
+            Note(game.kind=="Kiri LZ4"?"展开 XP3 和 PIMG，保留已转码的音视频，包含本地存档。":game.kind=="Unity Delta"?"完整还原 Unity 资源并导出独立运行版。":"还原 RGSS 资源并导出独立运行版，包含本地存档。",60,"dim");
         } else if(processed) {
             Note(batch?"以下选项仅作用于已处理的 MV/MZ 游戏，自动合并运行库。":"以下方式均包含游戏运行库（NW.js），无需另外复制公共库。",50,"accent");
             migrate=Option(ink,"DCTool","DCTool 版  ·  保留裁剪，不带差分加载组件",

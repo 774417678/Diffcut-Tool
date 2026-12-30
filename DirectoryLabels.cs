@@ -37,7 +37,7 @@ internal static class DirectoryLabels {
     static string CheckedPath(string target) {
         string path=Path.GetFullPath(target).TrimEnd('\\');
         if(path.Length<4 || path[1]!=':' || path.Contains("\"") || path.IndexOf(':',2)>=0 || path.Contains("*"))throw new IOException("只支持本机独立目录。");
-        bool exe=String.Equals(path,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase);
+        bool exe=String.Equals(path,LanHost.Original,StringComparison.OrdinalIgnoreCase);
         if(!exe && !Directory.Exists(path))throw new IOException("找不到目录。");
         foreach(var root in new[]{Environment.GetFolderPath(Environment.SpecialFolder.Windows),Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)}) {
             if(!String.IsNullOrEmpty(root) && (path+"\\").StartsWith(root+"\\",StringComparison.OrdinalIgnoreCase))throw new IOException("不调整系统和程序安装目录。");
@@ -50,7 +50,7 @@ internal static class DirectoryLabels {
     internal static void Show(Form owner) {
         var library=owner.Owner as Library;
         string game=library==null ? null : library.SelectedGameFolder;
-        var exe=Application.ExecutablePath;
+        var exe=LanHost.Original;
         using(var dialog=new Form {Text="Windows 完整性标签",ClientSize=new Size(620,302),Font=owner.Font,BackColor=owner.BackColor,ForeColor=owner.ForeColor,
             FormBorderStyle=FormBorderStyle.FixedDialog,StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false}) {
             var colors=new Ink(owner.BackColor.GetBrightness()<.5f);

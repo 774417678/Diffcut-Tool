@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 
 # Pairs of nw.dll and ffmpeg.dll tested with local HTMLVideoElement playback.
-RUNTIMES = {('11cda20edee3774371137fb7d104463d7ef6a0c99c4b0b3c6813203d1e3264df', '0e30ec7e3549e9ce2cd38c4b275c24fe67ecf808a504dccef57348859de81cd6'): '0.82.0', ('dbb533037434e1c4fef54a1e3d01b3499f652beb727864ac35eff33a03dd2a40', '44917512b58d193b4361f2d07b723346feb7bc69f2b0ff51002b3c76f88d0f71'): '0.48.4'}
+RUNTIMES = {('5077ebcc6e44db34e9c16746f57dad43a0d503454b50aca60ab87659ee539750', '3ef9b9a996ea9536959721fe3073a1eb9ccb5119e88271261515b9a4fa776979'): '0.48.1', ('11cda20edee3774371137fb7d104463d7ef6a0c99c4b0b3c6813203d1e3264df', '0e30ec7e3549e9ce2cd38c4b275c24fe67ecf808a504dccef57348859de81cd6'): '0.82.0', ('dbb533037434e1c4fef54a1e3d01b3499f652beb727864ac35eff33a03dd2a40', '44917512b58d193b4361f2d07b723346feb7bc69f2b0ff51002b3c76f88d0f71'): '0.48.4'}
 SETTINGS = {'av1': ('libsvtav1', '8', 32), 'hevc': ('libx265', 'medium', 26)}
 
 HEVC_PRESETS = ('ultrafast','superfast','veryfast','faster','fast','medium','slow','slower','veryslow','placebo')

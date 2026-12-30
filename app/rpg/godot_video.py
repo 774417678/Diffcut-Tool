@@ -30,10 +30,40 @@ def theora(ff, probe, src, dest, quality, *, encoder=None, gop=1):
     if (size-dest.stat().st_size)*20 < size:
         raise ValueError('节省不足 5%')
     target, frames, seconds, tracks = media.inspect(probe, dest)
-    if (target != codec or frames != shape or abs(seconds-duration) > .08 or audio != tracks
-            or (audio and media.audio_hash(ff, src) != media.audio_hash(ff, dest))):
-        raise ValueError('尺寸、帧数、时长或音轨校验失败')
+    if target != codec or frames[:2] != shape[:2]:
+        raise ValueError('重编码后格式或尺寸不符')
+    if frames[2] != shape[2]:
+        raise ValueError(f'解码帧数不符（原片 {shape[2]}，转码后 {frames[2]}）')
+    if abs(seconds-duration) > .08:
+        raise ValueError(f'时长差异超过 80 毫秒（原片 {duration:.3f} 秒，转码后 {seconds:.3f} 秒）')
+    if audio != tracks or (audio and media.audio_hash(ff, src) != media.audio_hash(ff, dest)):
+        raise ValueError('原音轨校验未通过')
     media.run(ff, '-nostdin', '-xerror', '-i', dest, '-map', '0', '-f', 'null', '-')
+    return len(audio)
+
+
+def _directory_table(pack, src, base, directory):
+    """Return the exact TOC record bytes and a map of absolute record positions.
+
+    The record parser already established the exact logical end. Keep any
+    legal alignment bytes or GDPC marker after the final record; only record
+    offsets and the header's directory offset change during a rebuild.
+    """
+    archive_end = min(pack._header['archive_end'], pack.info['bytes'])
+    length = archive_end - directory
+    if length < 4:
+        raise ValueError('PCK 目录截断')
+    src.seek(directory)
+    raw = exact(src, length)
+    pos = 4
+    fields = {}
+    for entry in pack.entries:
+        pos += 4 + struct.unpack_from('<I', raw, pos)[0]
+        fields[entry.name] = pos
+        pos += RECORD.size
+    if pos > len(raw):
+        raise ValueError('PCK 目录截断')
+    return bytearray(raw), fields
 
 
 def copy_range(src, out, stop):
@@ -48,16 +78,7 @@ def _rebuild(pack, target, replacements, verify_progress):
         pack.check(src)
         src.seek(24)
         base, directory = struct.unpack('<QQ', exact(src, 16))
-        src.seek(directory)
-        table = bytearray(src.read())
-        fields = {}
-        pos = 4
-        for entry in pack.entries:
-            pos += 4 + struct.unpack_from('<I', table, pos)[0]
-            fields[entry.name] = pos
-            pos += RECORD.size
-        if pos != len(table):
-            raise ValueError('含额外尾部数据，暂不重封')
+        table, fields = _directory_table(pack, src, base, directory)
         src.seek(0)
         saved = 0
         for entry in sorted(pack.entries, key=lambda e: (e.offset, e.size)):
@@ -117,6 +138,12 @@ def compress(path, dest, *, names, ff, quality=6, workers=2, progress=None, veri
     if theora_mode == 'inter':
         # Never take executable paths from untrusted input JSON or the source game.
         binary = os.environ.get('DIFFCUT_THEORA_FFMPEG')
+        if not binary:
+            local=Path(__file__).resolve().parent.parent/'tools'/'theora'/'ffmpeg.exe'
+            if local.is_file():
+                with local.open('rb') as f:
+                    if hashlib.file_digest(f,'sha256').hexdigest()=='3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec':
+                        binary=str(local)
         if not binary or not Path(binary).is_absolute():
             raise ValueError('帧间模式需要显式指定 DIFFCUT_THEORA_FFMPEG 绝对路径')
         encoder = Path(binary).resolve(strict=True)
@@ -141,24 +168,27 @@ def compress(path, dest, *, names, ff, quality=6, workers=2, progress=None, veri
             i, entry = pair
             candidate = work/f'{i}.ogv'
             error = None
+            tracks = 0
             def consume(row, src):
-                nonlocal error
+                nonlocal error, tracks
                 try:
-                    theora(ff, probe, src, candidate, quality, encoder=encoder, gop=gop)
+                    tracks = theora(ff, probe, src, candidate, quality, encoder=encoder, gop=gop)
                 except (ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as exc:
                     candidate.unlink(missing_ok=True)
                     error = str(exc)
             pack.visit_videos(consume, work, [entry.name])
-            return entry, candidate, error
+            return entry, candidate, error, tracks
 
         done = 0
         replacements, reasons = {}, {}
+        soundtracks = 0
         with ThreadPoolExecutor(max_workers=max(1, min(workers, 2))) as pool:
-            for count, (entry, candidate, error) in enumerate(pool.map(encode, enumerate(rows)), 1):
+            for count, (entry, candidate, error, tracks) in enumerate(pool.map(encode, enumerate(rows)), 1):
                 if error is not None:
                     reasons[entry.name] = error
                 else:
                     replacements[entry.name] = candidate
+                    soundtracks += tracks
                 done += entry.size
                 if progress:
                     progress(count, len(rows), done, total)
@@ -170,5 +200,5 @@ def compress(path, dest, *, names, ff, quality=6, workers=2, progress=None, veri
             output = work/'new.pck'
             saved = _rebuild(pack, output, replacements, verify_progress)
             output.rename(dest)
-        return dict(codec='theora', gop=gop, quality=quality, count=len(replacements), skipped=reasons,
+        return dict(codec='theora', soundtracks=soundtracks, gop=gop, quality=quality, count=len(replacements), skipped=reasons,
                     saved=saved, verified=len(pack.entries) if replacements else 0)
