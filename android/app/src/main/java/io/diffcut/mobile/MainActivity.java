@@ -94,6 +94,8 @@ public final class MainActivity extends Activity {
         },"mobile-update-check").start();
     }
     private String status="";
+    private Bulletin news;
+    private LanPanel lan;
     private int dp(int n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private GradientDrawable pill(int color,int radius) {
         GradientDrawable d=new GradientDrawable(); d.setCornerRadius(dp(radius)); d.setColor(color); return d;
@@ -115,6 +117,8 @@ public final class MainActivity extends Activity {
         library=getSharedPreferences("library",MODE_PRIVATE);
         settings=getSharedPreferences("workspace",MODE_PRIVATE);
         manifestPrefs=getSharedPreferences("manifest",MODE_PRIVATE);
+        news=new Bulletin(this);
+        lan=new LanPanel(this,()->{pendingCutRescan=true;maybeRescanAfterCut();});
         loadManifest();
         selected=settings.getString("selected",null);
         int bg=0xfff6f5fc;
@@ -142,6 +146,7 @@ public final class MainActivity extends Activity {
         root=new FrameLayout(this);
         root.addView(page,new FrameLayout.LayoutParams(-1,-1));
         setContentView(root);
+        news.start();
         if(state!=null) {
             restoreCut=state.getBoolean("cutVisible",false);
             restoreCutCollapsed=state.getBoolean("cutCollapsed",false);
@@ -258,6 +263,12 @@ public final class MainActivity extends Activity {
         }
         if(single && showDetail){showDetail=false;drawLibrary();}else super.onBackPressed();
     }
+    void newsChanged(){ if(!isDestroyed() && !isFinishing() && !single) {
+        for(int i=0;i<topBar.getChildCount();i++){
+            View v=topBar.getChildAt(i);
+            if(v instanceof TextView && "news".equals(v.getTag())) ((TextView)v).setText(news.label());
+        }
+    }}
     private void drawLibrary() {
         body.removeAllViews();topBar.removeAllViews();detail.removeAllViews();details.scrollTo(0,0);
         String saved=settings.getString("tree",null);
@@ -271,6 +282,7 @@ public final class MainActivity extends Activity {
         spacer(topBar);
         if(saved!=null && !games.isEmpty() && !single)nav(busy?"扫描中…":"重新扫描",()->scan(Uri.parse(saved),false,true)).setEnabled(!busy);
         if(!single || getResources().getConfiguration().screenWidthDp/getResources().getConfiguration().fontScale>=320)nav("全局按键",this::globalPad);
+        if(!single)nav(news.label(),news::show).setTag("news");
         nav("设置",this::showSettings);
         notice.setVisibility(!busy && (readOnly || scanFailed && !games.isEmpty())?View.VISIBLE:View.GONE);
         notice.setText(scanFailed?status+"  ·  重新授权  ›":"目录仅可读取，无法同步游戏存档。点此重新授权  ›");
@@ -366,6 +378,15 @@ public final class MainActivity extends Activity {
         if(!legacy)secondary(buttons,entry.optBoolean("processed")?"已裁剪":"本地裁剪",()->openCut(folder,entry.optBoolean("processed")));
         if(!legacy) {
             gap(panel,8);
+            if(!entry.optBoolean("processed")){
+                TextView send=action(panel,"局域网裁剪   ·   发送到电脑",false);
+                send.setOnClickListener(v->{
+                    String saved=settings.getString("tree",null);
+                    if(saved==null || readOnly){pick();return;}
+                    lan.show(saved,folder);
+                });
+                gap(panel,8);
+            }
             String exe=entry.optString("exe","");
             TextView exeButton=action(panel,"EXE 资源覆盖   "+(exe.isEmpty()?"自动":exe),false);
             exeButton.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);
@@ -611,6 +632,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed=true;
+        lan.resume();
         if(!busy && !games.isEmpty()){
             String saved=settings.getString("tree",null);
             boolean read=false,write=false;
@@ -630,6 +652,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         resumed=false;
+        lan.pause();
         super.onPause();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -771,11 +794,14 @@ public final class MainActivity extends Activity {
         text(perf,"更改自动保存，下次启动游戏生效。",13,MUTED,false);
         LinearLayout more=dialog.page("通用");
         dialog.link(more,"全局按键","未设置独立布局的游戏共用此配置",()->{dialog.dismiss();globalPad();});
+        dialog.link(more,"局域网收发与裁剪","绑定电脑后，停留在游戏库即可接收游戏",()->lan.show(null,null));
+        dialog.link(more,news.label(),"启动时自动检查新版和公告",news::show);
         dialog.link(more,"检查移动端更新","Diffcut Tool   /   "+installedVersion(),this::checkMobileUpdate);
         dialog.show();
     }
     @Override protected void onDestroy() {
         if(cutWindow!=null) {cutWindow.release();cutWindow=null;}
+        lan.close();
         cutHandler.removeCallbacks(rebindCut);
         unbindCut();
         worker.shutdownNow();

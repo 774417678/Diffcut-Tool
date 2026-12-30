@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import java.io.*;
+import java.util.zip.*;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.*;
@@ -18,7 +19,8 @@ final class CutJob {
     private static final String DIR=Document.MIME_TYPE_DIR;
     private final ContentResolver cr;
     private final Uri tree;
-    private final String gameDir,source,output,stageName;
+    private final String gameDir,source,stageName;
+    private String output;
     private String stage,web="";
     private byte[] key;
     private final int level,threads,limit=(int)Math.min(DeltaCodec.MAX,Runtime.getRuntime().maxMemory()/20);
@@ -84,15 +86,21 @@ final class CutJob {
         Cursor cursor=cr.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree,id),new String[]{Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_SIZE},null,null,null);
         require(cursor!=null,"目录读取失败");return cursor;
     }
+    private boolean incomingGame;
+    void prepareIncoming(long bytes)throws IOException{
+        incomingGame=true;output=source;before=bytes;web="";
+        require("com.android.externalstorage.documents".equals(tree.getAuthority()),"请选择本机游戏库目录");
+        noCollision();
+    }
     private void noCollision() throws IOException {
         boolean found=false;
         try(Cursor c=children(gameDir)) {
             while(c.moveToNext()) {
-                require(!output.equalsIgnoreCase(c.getString(0)),"同名副本已存在，不会覆盖。可勾选另存 Android 副本。");
+                require(!output.equalsIgnoreCase(c.getString(0)) && (!incomingGame || !leaf(output).equalsIgnoreCase(c.getString(1))),incomingGame?"游戏库已有同名游戏，未覆盖":"同名副本已存在，不会覆盖。可勾选另存 Android 副本。");
                 if(source.equals(c.getString(0)) && DIR.equals(c.getString(2)))found=true;
             }
         }
-        require(found,"找不到原版游戏，请重新扫描");
+        require(incomingGame || found,"找不到原版游戏，请重新扫描");
     }
     private void scan(String parent,int depth) throws IOException {
         check();require(depth<=44,"目录层级过深");
@@ -386,4 +394,94 @@ final class CutJob {
         String name=leaf(DocumentsContract.getDocumentId(finished));
         return (pngOnly?"插件兼容保护：保留 PNG，跳过 WebP。\n":"")+String.format(Locale.ROOT,"已生成 %s\n差分 %d 张  ·  无损 WebP %d 张  ·  跳过 Windows 组件 %.2f MiB\n%.2f MiB → %.2f MiB，节省 %.2f MiB",name,frames.length(),webps.length(),desktop/1048576.,before/1048576.,after/1048576.,(before-after)/1048576.);
     }
+    // Same SAF identity, scan and collision checks as the local cutter.
+    boolean fastRead;
+    LanStore planLan(boolean bench) throws Exception {
+        output=source+"-Delta-PC";
+        progress.show("扫描原版",0,0);
+        if(!bench)noCollision();
+        if(LanFiles.enabled() && source.startsWith("primary:") &&
+            "com.android.externalstorage.documents".equals(tree.getAuthority())){
+            try{
+                // Retain the document grant as the authority for selecting a folder.
+                try(Cursor allowed=children(source)){require(allowed.getCount()>0,"游戏目录为空");}
+                LanFiles direct=LanFiles.fromPrimary(source);
+                LanStore plan=direct.plan();
+                before=direct.bytes();web=direct.web;fastRead=true;
+                return plan;
+            }catch(InterruptedIOException e){throw e;}
+            catch(IOException|SecurityException denied){progress.show("切换至目录授权读取",0,0);}
+        }
+        scan("",0);
+        if(!engine("")){require(engine("www/"),"请使用松散目录的 MV/MZ 原版");web="www/";}
+        require(before>0 && before<LanLink.MAX,"游戏为空或超过 32 GiB");
+        LanStore plan=new LanStore(directories,files,path->{
+            InputStream in=cr.openInputStream(doc(source+"/"+path));
+            if(in==null)throw new IOException("打开原文件失败");
+            return in;
+        });
+        require(plan.length()<=LanLink.MAX,"归档超过 32 GiB");
+        return plan;
+    }
+    String unpackLan(File zip) throws Exception {
+        noCollision();check();
+        Set<String> seen=new HashSet<>(),dirs=new HashSet<>();
+        long total=0;byte[] block=buffers.get();
+        try{
+            try(ZipFile archive=new ZipFile(zip)){
+                require(archive.size()>0 && archive.size()<=100000,"文件数异常");
+                stage=create(gameDir,stageName,true);
+                File direct=null;
+                if(LanFiles.enabled() && stage.startsWith("primary:") && "com.android.externalstorage.documents".equals(tree.getAuthority())){
+                    try{File candidate=LanFiles.fromPrimary(stage).stageRoot();if(candidate.canWrite())direct=candidate;}
+                    catch(IOException|SecurityException unavailable){ /* SAF remains available */ }
+                }
+                if(direct!=null){
+                    progress.show("准备并行解压",0,archive.size());
+                    total=LanExtract.unpack(archive,direct,web,8,progress::show);
+                }else{
+                String unpackMode="解压 · 系统目录";
+                progress.show(unpackMode,0,archive.size());
+                Enumeration<? extends ZipEntry> entries=archive.entries();
+                while(entries.hasMoreElements()){
+                    check();ZipEntry e=entries.nextElement();
+                    String path=e.getName();
+                    if(e.isDirectory())path=path.substring(0,path.length()-1);
+                    require(path.length()<4000 && seen.add(path.toLowerCase(Locale.ROOT)) && e.getMethod()==ZipEntry.STORED &&
+                        e.getSize()>=0 && e.getSize()==e.getCompressedSize() && e.getSize()<=LanLink.MAX-total,"回传条目无效");
+                    total+=e.getSize();
+                    String[] parts=path.split("/",-1);require(parts.length<=46,"目录层级过深");
+                    String parent=stage;
+                    for(int k=0;k<parts.length;k++){
+                        String part=parts[k];valid(part);
+                        if(k==parts.length-1&&!e.isDirectory())break;
+                        String next=parent+"/"+part;
+                        if(dirs.add(next))create(parent,part,true);
+                        parent=next;
+                    }
+                    progress.show(unpackMode,seen.size()-1,archive.size());
+                    if(e.isDirectory())continue;
+                    String id=create(parent,leaf(path),false);
+                    CRC32 crc=new CRC32();long read=0;
+                    try(InputStream in=archive.getInputStream(e);OutputStream out=cr.openOutputStream(doc(id),"w")){
+                        for(int n;(n=in.read(block))!=-1;){
+                            check();read+=n;require(read<=e.getSize(),"条目越界");out.write(block,0,n);crc.update(block,0,n);
+                        }
+                    }
+                    require(read==e.getSize() && crc.getValue()==e.getCrc(),"解压校验失败");
+                }
+                require(seen.contains(web+"index.html") && seen.contains(web+"data/system.json") &&
+                    (seen.contains(web+"js/rpg_core.js") || seen.contains(web+"js/rmmz_core.js")),"回传游戏不完整");
+                }
+                progress.show("校验完成 · 发布副本",archive.size(),archive.size());
+            }
+            check();noCollision();check();
+            Uri published=DocumentsContract.renameDocument(cr,doc(stage),leaf(output));
+            require(published!=null,"发布副本失败");stage=null;
+            return "已生成 "+leaf(DocumentsContract.getDocumentId(published))+" · "+SizeFormat.bytes(before)+" → "+SizeFormat.bytes(total);
+        }finally{
+            if(stage!=null){DocumentsContract.deleteDocument(cr,doc(stage));stage=null;}
+        }
+    }
+
 }
