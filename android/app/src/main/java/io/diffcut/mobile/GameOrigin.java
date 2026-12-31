@@ -161,7 +161,8 @@ final class GameOrigin implements Closeable, GameScript {
             if("POST".equals(parts[0])) {
                 if(!origin.equals(req.get("Origin")) || !"1".equals(req.get("X-Diffcut"))) return;
                 int length=Integer.parseInt(req.getOrDefault("Content-Length","0"));
-                if(length<0 || length>9*1024*1024) return;
+                int maxBody="/__dt/autosave".equals(path)?(16*1024*1024*6+256):9*1024*1024;
+                if(length<0 || length>maxBody) return;
                 byte[] body=new byte[length];
                 new DataInputStream(in).readFully(body);
                 command(path,new String(body,StandardCharsets.UTF_8),out);

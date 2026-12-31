@@ -73,7 +73,10 @@ final class AutoSaveStore {
                     rows.add(new JSONObject().put("name",name).put("time",time).put("size",size));
                 }
             }
-            rows.sort((a,b)->Long.compare(b.optLong("time",0),a.optLong("time",0)));
+            rows.sort((a,b)->{
+                int cmp=Long.compare(b.optLong("time",0),a.optLong("time",0));
+                return cmp!=0?cmp:b.optString("name").compareTo(a.optString("name"));
+            });
             JSONArray out=new JSONArray();
             for(JSONObject row:rows) out.put(row);
             return out.toString();
@@ -145,12 +148,14 @@ final class AutoSaveStore {
         try {
             Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,dir);
             List<long[]> ages=new ArrayList<>();
+            List<String> files=new ArrayList<>();
             List<String> names=new ArrayList<>();
             try(Cursor c=resolver.query(children,new String[]{Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_LAST_MODIFIED},null,null,null)) {
                 if(c==null) return;
                 while(c.moveToNext()) {
                     String name=c.getString(1);
                     if(!valid(name)) continue;
+                    files.add(name);
                     ages.add(new long[]{c.isNull(2)?0:c.getLong(2)});
                     names.add(c.getString(0));
                 }
@@ -159,7 +164,10 @@ final class AutoSaveStore {
             if(names.size()<=max) return;
             Integer[] order=new Integer[names.size()];
             for(int i=0;i<order.length;i++) order[i]=i;
-            Arrays.sort(order,(a,b)->Long.compare(ages.get(b)[0],ages.get(a)[0]));
+            Arrays.sort(order,(a,b)->{
+                int cmp=Long.compare(ages.get(b)[0],ages.get(a)[0]);
+                return cmp!=0?cmp:files.get(b).compareTo(files.get(a));
+            });
             for(int i=max;i<order.length;i++) DocumentsContract.deleteDocument(resolver,doc(names.get(order[i])));
         } catch(Exception ignored) { }
     }
