@@ -94,7 +94,10 @@ jobs:
 
       - name: Use Android SDK command-line tools from the runner
         if: steps.version.outputs.release == 'true'
-        uses: android-actions/setup-android@v3
+        run: |
+          sdk_bin="$ANDROID_HOME/cmdline-tools/latest/bin"
+          test -x "$sdk_bin/sdkmanager"
+          echo "$sdk_bin" >> "$GITHUB_PATH"
 
       - name: Set up Gradle
         if: steps.version.outputs.release == 'true'
