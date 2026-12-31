@@ -92,7 +92,7 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
+      - name: Use Android SDK command-line tools from the runner
         if: steps.version.outputs.release == 'true'
         uses: android-actions/setup-android@v3
 
