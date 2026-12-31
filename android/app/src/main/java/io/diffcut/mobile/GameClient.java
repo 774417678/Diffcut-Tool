@@ -18,7 +18,10 @@ final class GameClient extends WebViewClient {
     private final byte[] saveScript;
     private final byte[] toolsScript;
     private final byte[] fpsScript;
+    private final byte[] nwScript;
     volatile boolean clickToMove=true;
+    volatile boolean autoSaveEnabled=true;
+    volatile int autoSaveMinutes=5;
     GameClient(GameTree tree,String host,android.content.res.AssetManager assets) throws Exception {
         this(tree,host,assets,false,false);
     }
@@ -47,6 +50,7 @@ final class GameClient extends WebViewClient {
         saveScript=linkSaves?asset(assets,"linked-saves.js"):null;
         toolsScript=tools?asset(assets,"game-tools.js"):null;
         fpsScript=asset(assets,"fps.js");
+        nwScript=tree.nw?asset(assets,"nw-compat.js"):null;
         // MZ loads the same file once as a script and once as a dedicated Worker.
         // Only this game's exact decoder URL is added, not self, other games or remote origins.
         workerSources="MZ".equals(tree.engine)?"blob: https://"+host+"/js/libs/vorbisdecoder.js":"blob:";
@@ -83,8 +87,14 @@ final class GameClient extends WebViewClient {
     private byte[] replacement(String path) throws IOException {
         if(path.equalsIgnoreCase("MV".equals(tree.engine)?"js/rpg_managers.js":"js/rmmz_managers.js")) {
             byte[] source=DeltaImages.read(tree,path,4*1024*1024);
+            // NW.js compatibility makes Utils.isNwjs() true. Force MZ storage onto the
+            // localforage path so Android can use LinkedSaves/IndexedDB instead of require("fs").
+            if(nwScript!=null) source=append(source,"if(window.StorageManager && typeof StorageManager.isLocalMode==='function') StorageManager.isLocalMode=function(){return false;};".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             if(saveScript!=null) source=append(source,saveScript);
-            if(toolsScript!=null) source=append(source,toolsScript);
+            if(toolsScript!=null) {
+                source=append(source,toolsScript);
+                source=append(source,("if(window.DiffcutTools && DiffcutTools.setAutoSave) DiffcutTools.setAutoSave("+autoSaveEnabled+","+autoSaveMinutes+");").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
             if(database!=null) source=append(source,database);
             return source;
         }
@@ -193,14 +203,20 @@ final class GameClient extends WebViewClient {
         return result;
     }
     private byte[] injectFps(byte[] html) {
-        if(fpsScript==null) return html;
+        if(fpsScript==null && nwScript==null) return html;
         String page=new String(html,java.nio.charset.StandardCharsets.ISO_8859_1);
         String lower=page.toLowerCase(Locale.ROOT);
         int at=lower.indexOf("<script");
         if(at<0) at=lower.indexOf("</body>");
         if(at<0) at=page.indexOf('>')+1;
         if(at<=0) return html;
-        String tag="<script>"+new String(fpsScript,java.nio.charset.StandardCharsets.UTF_8)+"</script>";
+        StringBuilder tags=new StringBuilder();
+        // DCP's NW.js plugin normally populates $plugins; without executing its V8 bytecode,
+        // load the decrypted plugin list before the game's main script.
+        if(tree.dcp) tags.append("<script src=\"js/dcp-dialogue.js\"></script><script src=\"js/plugins.js\"></script>");
+        if(nwScript!=null) tags.append("<script>").append(new String(nwScript,java.nio.charset.StandardCharsets.UTF_8)).append("</script>");
+        if(fpsScript!=null) tags.append("<script>").append(new String(fpsScript,java.nio.charset.StandardCharsets.UTF_8)).append("</script>");
+        String tag=tags.toString();
         return (page.substring(0,at)+tag+page.substring(at)).getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
     }
     private boolean local(Uri u) { return "https".equals(u.getScheme()) && host.equals(u.getEncodedAuthority()); }

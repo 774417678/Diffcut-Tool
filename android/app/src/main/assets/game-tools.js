@@ -66,6 +66,64 @@
     }
     setTimeout(patch, 100);
 
+    var autoSaveEnabled = false, autoSaveMinutes = 5;
+    var autoSaveTimer = null, autoSaveLast = 0, autoSaveSaving = false;
+    function canAutoSave() {
+        return window.SceneManager && window.Scene_Map && SceneManager._scene instanceof Scene_Map &&
+            (!window.$gameMap || typeof $gameMap.isEventRunning !== 'function' || !$gameMap.isEventRunning());
+    }
+    function captureAutoSave() {
+        try {
+            var bridge = window.DiffcutAutoSave;
+            if (!bridge) return 'ERR 自动存档存储不可用';
+            if (!window.DataManager || !window.JsonEx) return 'ERR 自动存档组件未加载';
+            var contents = DataManager.makeSaveContents();
+            var payload = { version: 1, savedAt: Date.now(), contents: contents };
+            var text = JsonEx.stringify(payload);
+            var name = 'auto-' + Date.now() + '.json';
+            var result = bridge.write(name, text);
+            return result === 'ok' ? name : ('ERR ' + (result || '写入失败'));
+        } catch (e) { return 'ERR ' + e; }
+    }
+    function autoSaveTick() {
+        if (!autoSaveEnabled || autoSaveSaving) return;
+        if (Date.now() - autoSaveLast < autoSaveMinutes * 60000) return;
+        if (!canAutoSave()) return;
+        autoSaveSaving = true;
+        autoSaveLast = Date.now();
+        try {
+            var result = captureAutoSave();
+            if (result && result.indexOf('ERR ') === 0 && window.console) console.warn('Diffcut ' + result);
+        } catch (e) { }
+        autoSaveSaving = false;
+    }
+    function setAutoSave(on, minutes) {
+        autoSaveEnabled = !!on;
+        minutes = Math.round(Number(minutes));
+        if (!isFinite(minutes) || minutes < 1) minutes = 1;
+        if (minutes > 1440) minutes = 1440;
+        autoSaveMinutes = minutes;
+        autoSaveLast = Date.now();
+        if (autoSaveTimer) { clearInterval(autoSaveTimer); autoSaveTimer = null; }
+        if (autoSaveEnabled) autoSaveTimer = setInterval(autoSaveTick, 1000);
+        return autoSaveEnabled ? ('每 ' + autoSaveMinutes + ' 分钟') : '关闭';
+    }
+    function getAutoSave() { return { enabled: autoSaveEnabled, minutes: autoSaveMinutes }; }
+    function loadAutoSave(name) {
+        try {
+            var bridge = window.DiffcutAutoSave;
+            if (!bridge) return 'ERR 自动存档存储不可用';
+            var text = bridge.read(name);
+            if (!text || text === '!') return 'ERR 自动存档文件不可用';
+            var payload = JsonEx.parse(text);
+            var contents = payload && payload.contents ? payload.contents : payload;
+            DataManager.createGameObjects();
+            DataManager.extractSaveContents(contents);
+            if (DataManager.correctDataErrors) DataManager.correctDataErrors();
+            if (window.SceneManager && window.Scene_Map) SceneManager.goto(Scene_Map);
+            return 'ok';
+        } catch (e) { return 'ERR ' + e; }
+    }
 
     function mapList() {
         if (!window.$dataMapInfos) return null;
@@ -110,6 +168,10 @@
         installClickToMove: installClickToMove,
         getClickToMove: function () { return clickToMovePatched ? clickToMove : null; },
         setClickToMove: setClickToMove,
+        setAutoSave: setAutoSave,
+        getAutoSave: getAutoSave,
+        saveAutoSave: captureAutoSave,
+        loadAutoSave: loadAutoSave,
         setSpeed: function (n) {
             speed = Math.min(16, Math.max(1, Number(n) || 1));
             patch();

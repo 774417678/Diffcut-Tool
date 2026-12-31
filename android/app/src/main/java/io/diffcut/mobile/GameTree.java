@@ -23,6 +23,9 @@ final class GameTree {
     private final Object overlayLock=new Object();
     final boolean delta;
     final String title, engine;
+    boolean dcp;
+    final boolean nw;
+    private DcpPack dcpPack;
 
     static final class Entry {
         final String id;
@@ -48,15 +51,45 @@ final class GameTree {
             title = c.getString(0);
         }
         String type = detect();
+        String prefix = "";
         if (type == null) {
-            Entry www = child(root,"www");
-            if (www != null && www.folder) { root = www.id; type = detect(); }
+            for (String candidate : new String[]{"www","package.nw","package.nw/www"}) {
+                Entry dir = navigate(folder,candidate);
+                if (dir == null || !dir.folder) continue;
+                String previous = root;
+                root = dir.id;
+                type = detect();
+                if (type != null) { prefix = candidate + "/"; break; }
+                root = previous;
+            }
         }
-        if (type == null) throw new IOException("未识别 MV / MZ，请选择含 index.html、js 和 data 的目录或其 www 上一级");
-        delta = exists("js/cgt-index.json");
-        if (!delta && exists("js/cgt-delta.js")) throw new IOException("差分索引缺失");
+        if (type == null) {
+            if (hasDcpPack()) throw new IOException("检测到 NW.js DCP 加密游戏包，但找不到可识别的游戏入口");
+            throw new IOException("未识别 MV / MZ，请选择含 index.html、js 和 data 的目录或其 www / package.nw 上一级");
+        }
+        delta = !dcp && exists("js/cgt-index.json");
+        if (!delta && !dcp && exists("js/cgt-delta.js")) throw new IOException("差分索引缺失");
         engine = type;
-        rootPrefix = root.equals(folder) ? "" : "www/";
+        rootPrefix = root.equals(folder) ? "" : prefix;
+        nw = rootPrefix.startsWith("package.nw/") || "package.nw".equalsIgnoreCase(title);
+    }
+    private Entry navigate(String base,String path) throws IOException {
+        String current=base;
+        Entry last=null;
+        for(String name:path.split("/")) {
+            Entry e=child(current,name);
+            if(e==null || !e.folder) return null;
+            current=e.id; last=e;
+        }
+        return last;
+    }
+    private boolean hasDcpPack() throws IOException {
+        Entry pack=child(folder,"package.nw");
+        if(pack==null || !pack.folder) return false;
+        Entry js=navigate(pack.id,"js");
+        Entry bin=js==null?null:child(js.id,"DCP_AssetProtection.bin");
+        Entry dcp=child(folder,"game.dcp");
+        return (bin!=null && !bin.folder) || (dcp!=null && !dcp.folder);
     }
     /** Return a user-visible reason when the explicitly selected overlay cannot be applied. */
     String mountExe(String name) {
@@ -129,10 +162,18 @@ final class GameTree {
     boolean shared() throws IOException {
         return child(folder,".diffcut-nw")!=null || child(folder,".diffcut-nw.json")!=null || child(folder,".diffcut-loader")!=null;
     }
+    private boolean diskExists(String path) throws IOException {
+        try { find(path); return true; } catch(FileNotFoundException ignored) { return false; }
+    }
     private String detect() throws IOException {
-        if (!exists("index.html") || !exists("data/System.json")) return null;
-        if (exists("js/rmmz_core.js")) return "MZ";
-        return exists("js/rpg_core.js") ? "MV" : null;
+        if (!diskExists("index.html")) return null;
+        String type=null;
+        if (diskExists("data/System.json")) type=diskExists("js/rmmz_core.js")?"MZ":diskExists("js/rpg_core.js")?"MV":null;
+        if (type==null && hasDcpPack()) {
+            type=diskExists("js/rmmz_core.js")?"MZ":diskExists("js/rpg_core.js")?"MV":null;
+            if (type!=null) dcp=true;
+        }
+        return type;
     }
     LinkedSaves linkedSaves(java.util.function.Consumer<String> notice) {
         if(!"com.android.externalstorage.documents".equals(tree.getAuthority())) return null;
@@ -140,10 +181,12 @@ final class GameTree {
         Uri grant=DocumentsContract.buildTreeDocumentUri(tree.getAuthority(),base);
         for(android.content.UriPermission p:resolver.getPersistedUriPermissions())
             if(grant.equals(p.getUri()) && p.isWritePermission() && p.isReadPermission())
-                return new LinkedSaves(resolver,tree,root,"MV".equals(engine),notice);
+                return new LinkedSaves(resolver,tree,folder,"MV".equals(engine),notice);
         return null;
     }
     private Uri document(String id) { return DocumentsContract.buildDocumentUriUsingTree(tree,id); }
+    Uri treeUri() { return tree; }
+    String folderId() { return folder; }
     static List<String> findExeFiles(Context context,Uri folderUri) throws IOException {
         ContentResolver resolver=context.getContentResolver();
         String folder=DocumentsContract.isDocumentUri(context,folderUri)
@@ -206,7 +249,8 @@ final class GameTree {
     }
     boolean exists(String path) throws IOException {
         if(overlayNode(path)!=null) return true;
-        try { find(path); return true; } catch(FileNotFoundException ignored) { return false; }
+        try { find(path); return true; } catch(FileNotFoundException ignored) { }
+        return dcp && dcpPack().contains(path);
     }
     // Only this named sidecar is visible outside www, never a generic parent path.
     private Entry resource(String path) throws IOException {
@@ -222,7 +266,13 @@ final class GameTree {
     }
     long size(String path) throws IOException {
         EvbArchive.Node node=overlayNode(path);
-        return node!=null?node.originalSize:resource(path).size;
+        if(node!=null) return node.originalSize;
+        try { return resource(path).size; }
+        catch(FileNotFoundException e) {
+            DcpPack.Entry entry=dcp?dcpPack().entry(path):null;
+            if(entry!=null) return entry.size-28;
+            throw e;
+        }
     }
     static final class SizeStats {
         final long bytes,files;
@@ -253,8 +303,67 @@ final class GameTree {
     InputStream open(String path) throws IOException {
         EvbArchive.Node node=overlayNode(path);
         if(node!=null) return new FileInputStream(overlayFile(node));
-        InputStream in=resolver.openInputStream(document(resource(path).id));
-        if(in==null) throw new FileNotFoundException(path);
-        return in;
+        try {
+            InputStream in=resolver.openInputStream(document(resource(path).id));
+            if(in==null) throw new FileNotFoundException(path);
+            return in;
+        } catch(FileNotFoundException e) {
+            if(dcp) {
+                byte[] data=dcpPack().read(path);
+                return new ByteArrayInputStream(data);
+            }
+            throw e;
+        }
+    }
+    /** Return a user-facing reason when the desktop-generated key file is missing or invalid. */
+    String dcpKeyProblem() {
+        if(!dcp) return null;
+        try {
+            Entry keyDoc=child(folder,"dcp-key.txt");
+            if(keyDoc==null || keyDoc.folder) return "缺少 dcp-key.txt";
+            if(keyDoc.size>4096) return "dcp-key.txt 过大";
+            DcpKeyStore.resolve(new String(readAll(keyDoc),java.nio.charset.StandardCharsets.UTF_8));
+            return null;
+        } catch(Exception e) {
+            return e.getMessage()==null?"无法读取 dcp-key.txt":e.getMessage();
+        }
+    }
+    private byte[] readAll(Entry entry) throws IOException {
+        try(InputStream in=resolver.openInputStream(document(entry.id))) {
+            if(in==null) throw new IOException("无法读取 DCP 资源");
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            byte[] buf=new byte[65536]; int n;
+            while((n=in.read(buf))>0) out.write(buf,0,n);
+            return out.toByteArray();
+        }
+    }
+    private synchronized DcpPack dcpPack() throws IOException {
+        if(dcpPack!=null) return dcpPack;
+        if(!dcp) throw new FileNotFoundException("DCP");
+        Entry packDoc=child(folder,"game.dcp"), packageDoc=child(folder,"package.nw");
+        if(packDoc==null || packageDoc==null) throw new IOException("找不到 DCP 游戏数据");
+        Entry jsDoc=navigate(packageDoc.id,"js");
+        Entry binDoc=jsDoc==null?null:child(jsDoc.id,"DCP_AssetProtection.bin");
+        if(binDoc==null) throw new IOException("找不到 DCP_AssetProtection.bin");
+        Entry keyDoc=child(folder,"dcp-key.txt");
+        if(keyDoc==null || keyDoc.folder) throw new IOException("缺少 DCP 解密密钥：请在桌面端运行解密工具，将 dcp-key.txt 放入游戏目录");
+        String keyText=new String(readAll(keyDoc),java.nio.charset.StandardCharsets.UTF_8);
+        try {
+            byte[] key=DcpKeyStore.resolve(keyText);
+            File dir=new File(context.getCacheDir(),"dcp");
+            if(!dir.isDirectory() && !dir.mkdirs()) throw new IOException("无法创建解密缓存目录");
+            File cache=new File(dir,"pack-"+Integer.toHexString(tree.toString().hashCode())+".dcp");
+            File temp=File.createTempFile("pack-", ".tmp",dir);
+            try(InputStream in=resolver.openInputStream(document(packDoc.id)); OutputStream out=new FileOutputStream(temp)) {
+                if(in==null) throw new IOException("无法打开 game.dcp");
+                byte[] buf=new byte[1024*1024]; int n;
+                while((n=in.read(buf))>0) out.write(buf,0,n);
+            } catch(IOException e) { temp.delete(); throw e; }
+            if(cache.exists() && !cache.delete()) { temp.delete(); throw new IOException("无法替换解密缓存"); }
+            if(!temp.renameTo(cache)) { temp.delete(); throw new IOException("无法写入解密缓存"); }
+            dcpPack=new DcpPack(new FileInputStream(cache).getChannel(),key);
+            return dcpPack;
+        } catch(IOException e) { throw e; }
+          catch(Exception e) { throw new IOException("无法读取 DCP 资源包："+e.getMessage(),e); }
     }
 }

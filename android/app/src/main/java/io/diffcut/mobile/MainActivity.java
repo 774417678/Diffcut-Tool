@@ -346,7 +346,7 @@ public final class MainActivity extends Activity {
             panel.addView(hero,-1,dp(158));hero.addView(new LibrarySky(this),-1,-1);
             hero.addView(gameIcon(id),new FrameLayout.LayoutParams(dp(96),dp(96),Gravity.CENTER));gap(panel,20);
         }
-        text(panel,"RPG Maker "+entry.optString("engine")+(entry.optBoolean("delta")?"   ·   Delta":"")+(entry.optBoolean("translation")?"   ·   外挂译表":""),13,PURPLE,true);
+        text(panel,"RPG Maker "+entry.optString("engine")+(entry.optBoolean("dcp")?"   ·   DCP 加密":"")+(entry.optBoolean("delta")?"   ·   Delta":"")+(entry.optBoolean("translation")?"   ·   外挂译表":""),13,PURPLE,true);
         gap(panel,5);TextView main=text(panel,name,compact?21:28,INK,true);main.setMaxLines(2);main.setEllipsize(android.text.TextUtils.TruncateAt.END);
         gap(panel,4);TextView path=text(panel,(legacy?"旧版快捷方式  /  ":libraryLabel()+"  /  ")+folder,13,MUTED,false);
         oneLine(path);path.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
@@ -677,7 +677,7 @@ public final class MainActivity extends Activity {
                     throw new IOException("请选择内部存储或存储卡中的可写目录。");
                 ContentResolver cr=getContentResolver();
                 String dir=base;
-                int ignored=0;
+                int ignored=0,dcp=0;
                 for(Map.Entry<String,Folder> item:directories(tree,dir).entrySet()) {
                     if(item.getKey().startsWith(".")) continue;
                     Folder folder=item.getValue();
@@ -695,11 +695,16 @@ public final class MainActivity extends Activity {
                         GameTree game=new GameTree(this,uri);
                         JSONObject entry=new JSONObject().put("v",1).put("tree",uri.toString()).put("title",game.title)
                             .put("engine",game.engine).put("delta",game.delta).put("mtime",folder.mtime)
-                            .put("processed",game.delta || game.exists("js/cgt-webp.json") || game.exists("js/cgt-audio.json") || game.shared());
+                            .put("dcp",game.dcp).put("dcpKey",game.dcpKeyProblem()==null)
+                            .put("processed",!game.dcp && (game.delta || game.exists("js/cgt-webp.json") || game.exists("js/cgt-audio.json") || game.shared()));
                         if(prev!=null) entry.put("lastPlayed",prev.optLong("lastPlayed",0));
                         if(prev!=null && prev.has("exe")) entry.put("exe",prev.optString("exe",""));
-                        metadata(game,id,entry); found.put(id,entry);
-                    } catch(IOException bad) { ignored++; }
+                        if(!game.dcp) metadata(game,id,entry);
+                        found.put(id,entry);
+                    } catch(IOException bad) {
+                        ignored++;
+                        if(bad.getMessage()!=null && bad.getMessage().contains("DCP")) dcp++;
+                    }
                 }
                 if(first) {
                     cr.takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -714,7 +719,9 @@ public final class MainActivity extends Activity {
                 }
                 for(UriPermission grant:cr.getPersistedUriPermissions())
                     if(tree.equals(grant.getUri()) && grant.isWritePermission())writable=true;
-                success=true; message=ignored>0?"跳过 "+ignored+" 个未识别的文件夹。":"";
+                success=true;
+                message=dcp>0?"跳过 "+ignored+" 个未识别的文件夹（含 "+dcp+" 个读取失败的 DCP 加密包）。"
+                    :ignored>0?"跳过 "+ignored+" 个未识别的文件夹。":"";
             } catch(Exception e) {
                 message=e instanceof IOException && e.getMessage()!=null?e.getMessage():"无法读取游戏库，请重新授权目录。";
             }

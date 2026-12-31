@@ -41,6 +41,19 @@
             return savePost(encode([op,entry,data]));
         }
     });
+    const autoPost=(body)=>{
+        const xhr=new NativeXHR();
+        requestOpen.call(xhr,'POST','/__dt/autosave',false);
+        xhr.setRequestHeader('X-Diffcut','1');
+        requestSend.call(xhr,body);
+        return xhr.status===200 ? xhr.responseText : '!';
+    };
+    window.DiffcutAutoSave = Object.freeze({
+        write(name, data) { return autoPost(encode(['write',name,data])); },
+        read(name) { return autoPost(encode(['read',name,''])); },
+        list() { return autoPost(encode(['list','',''])); },
+        remove(name) { return autoPost(encode(['remove',name,''])); }
+    });
     const info = console.log.bind(console);
     console.log = function (...args) {
         if (typeof args[0] === 'string' && args[0].startsWith('Diffcut '))
