@@ -1,7 +1,7 @@
 [
   {
-    "title": "DCTool 3.0 更新提醒：请及时手动下载 3.1 版",
-    "body": "DCTool 3.0 版存在可能导致更新拉取失败的问题。请及时前往发布页手动下载并安装 3.1 版，以免错过后续更新。\n\n下载地址：https://github.com/774417678/Diffcut-Tool/releases/tag/v3.1.0",
+    "title": "DCTool 3.0 重要提醒：请暂停使用预设和压缩功能",
+    "body": "DCTool 3.0 版的预设功能存在问题，压缩逻辑也存在严重错误。请暂时改用 3.0 之前的版本处理预设和压缩任务。",
     "minVersion": "3.0.0",
     "beforeVersion": "3.1.0"
   },
