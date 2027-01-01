@@ -65,6 +65,7 @@ EXTRA = PORTABLE | {
     'rpg/godot_lab.py',
     'rpg/godot_mp3_native.py',
     'rpg/godot_plus.py',
+    'rpg/godot_shared.py',
     'rpg/kiri_media.py',
     'rpg/lan_cut.py',
     'rpg/lan_send.py',

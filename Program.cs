@@ -12,9 +12,9 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("3.1.0.0")]
-[assembly: AssemblyFileVersion("3.1.0.0")]
-[assembly: AssemblyInformationalVersion("3.1")]
+[assembly: AssemblyVersion("3.2.0.0")]
+[assembly: AssemblyFileVersion("3.2.0.0")]
+[assembly: AssemblyInformationalVersion("3.2")]
 public class Game {
  public string exe,name,engine,kind;
  public long OriginalBytes {get;private set;}
@@ -193,6 +193,7 @@ public class Game {
   return g;
  }
  public const string Marker=".diffcut-nw";
+ public bool SharedGodot {get{return engine=="Godot" && Has(".diffcut-godot-runtime");}}
  public bool ExternalLoader {get{return (engine=="MV" || engine=="MZ") && Has(".diffcut-loader");}}
  public bool HasDelta {get{return Has("js/cgt-index.json") || Has("www/js/cgt-index.json");}}
  public bool UsesDeltaLoader {get{return (engine=="MV" || engine=="MZ") && HasDelta && (ExternalLoader || kind.StartsWith("Delta",StringComparison.Ordinal));}}
@@ -254,6 +255,12 @@ public class Game {
    p.EnvironmentVariables["TEMP"]=temp;p.EnvironmentVariables["TMP"]=temp;p.EnvironmentVariables.Remove("ELECTRON_RUN_AS_NODE");p.EnvironmentVariables.Remove("NODE_USE_ENV_PROXY");
    p.Arguments="\"--user-data-dir="+Path.Combine(profile,"profile")+"\"";
    if(Shared)p.Arguments+=" \""+Root+"\"";
+  }
+  if(SharedGodot){
+   p.FileName=Library.Python;p.WorkingDirectory=Library.Base;p.CreateNoWindow=true;
+   p.Arguments="-B -X utf8 rpg/godot_shared.py --play";
+   p.EnvironmentVariables.Remove("PYTHONHOME");p.EnvironmentVariables.Remove("PYTHONPATH");
+   p.EnvironmentVariables["DCT_GODOT_ENTRY"]=exe;
   }
   if(kind=="Unity Delta"){
    p.FileName=Library.Python;
@@ -319,7 +326,8 @@ public partial class Library : Form {
     bool busy;
 
     LanBubble lanBubble;
-    public Library() {
+    public Library() : this(true) {}
+    internal Library(bool checkStartup) {
         Text = "Diffcut Tool v" + UpdateCheck.Display + " · BlueBox 图像分类 Ctrl+Shift+B";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         AutoScaleMode = AutoScaleMode.None;
@@ -345,21 +353,12 @@ public partial class Library : Form {
             target.DragDrop += (s,e) => EnqueuePaths((string[])e.Data.GetData(DataFormats.FileDrop));
         }
         ObserveSize();
-        refresh.Tick += (s,e) => { ApplyTheme(false); RefreshInBackground(); OfferEmbeddedLoaderUpdate(); };
+        refresh.Tick += (s,e) => { ApplyTheme(false); RefreshInBackground(); OfferStartupNotice(); OfferEmbeddedLoaderUpdate(); };
         Shown += async (s,e) => {
             ApplyTheme(true); RefreshLibrary(); refresh.Start(); SyncAgent();
             try { lanBubble=new LanBubble(this,()=>ink); } catch(Exception ex) {Append("局域网发现不可用："+ex.Message);}
             CheckEmbeddedLoaders();
-            if (!storage.updates) return;
-            RefreshAnnouncements();
-            var token = update.Token;
-            var latest = await Task.Run(() => UpdateCheck.LatestAsync(token));
-            if (token.IsCancellationRequested || IsDisposed || Disposing) return;
-            if (!storage.updates) return;
-            if(latest==null){Append("启动检查：未能获取版本信息，可稍后重试。");return;}
-            if(latest<=UpdateCheck.Current){Append("启动检查：未发现更高稳定版，当前 v"+UpdateCheck.Display);return;}
-            ButtonAt("新版 " + latest, 222, 19, 89, () =>
-                Upgrade(latest), "active").Name="NewRelease";
+            if(checkStartup)await CheckStartupAsync();
         };
         FormClosing += (s,e) => { if (busy) { e.Cancel = true; Error(running!=null?"请先点「中断处理」，待清理完成后关闭。":"请等当前游戏维护完成后关闭。"); } };
         FormClosed += (s,e) => { if(lanBubble!=null)lanBubble.Dispose(); update.Cancel(); update.Dispose(); refresh.Dispose(); };
@@ -844,6 +843,10 @@ public partial class Library : Form {
                     else if (p.MainWindowHandle != IntPtr.Zero) Append("已检测到游戏窗口：" + p.MainWindowTitle);
                     else Append("进程仍在运行，暂未检测到游戏窗口。" );
                 }
+                if(g.SharedGodot){
+                    await Task.Run(()=>p.WaitForExit());
+                    if(!IsDisposed && p.ExitCode!=0)Append("Godot 退出码 "+p.ExitCode+"，请检查公共组件版本、同名文件和游戏目录写权限。");
+                }
                 if (g.kind == "RVF" || g.kind=="Unity Delta") {
                     await Task.Run(() => p.WaitForExit());
                     if (!IsDisposed && p.ExitCode != 0) Append(g.kind=="RVF"?"RVF 启动器异常退出。":"Unity 差分运行失败，请检查 WinFsp x64 和资源目录。");
@@ -884,6 +887,7 @@ public partial class Library : Form {
         int option=batch.Codec;
         bool unity = g.engine == "Unity";
         bool diff = unity && batch.UnityDiff && !raw;
+        bool rgssPlain=false;
         string originalName = Path.GetFileName(g.Root);
         long before = !raw && !dry ? await Task.Run(()=>CompressionRatio.TryMeasure(g.Root,token),token) : 0;
         if (originalName.StartsWith(".dt-", StringComparison.OrdinalIgnoreCase)) throw new IOException("目录名使用了工具保留前缀 .dt-。");
@@ -942,12 +946,21 @@ public partial class Library : Form {
                     var result=Json.Deserialize<Dictionary<string,object>>(receipt);
                     if(Convert.ToInt64(result["after"])!=new FileInfo(target).Length || Convert.ToInt32(result["verified"])!=Convert.ToInt32(result["files"]))
                         throw new IOException("Godot 产物复核失败。");
-                    if(!batch.Media.Enabled && result.ContainsKey("lossy_ctex"))
+                    if(batch.GodotShareRuntime && result.ContainsKey("runtime_bytes") && Convert.ToInt64(result["runtime_bytes"])>0) {
+                        var names=new[]{"dav1d.dll","deflate.dll","dctgodot.dll","THIRD-PARTY.txt"};
+                        if(names.All(n=>!File.Exists(Path.Combine(g.Root,n))) && names.All(n=>File.Exists(Path.Combine(output,n)))) {
+                            await RunPython("rpg/godot_shared.py",new {root=output},token,stage);
+                            result["runtime_shared_bytes"]=result["runtime_bytes"];result["runtime_bytes"]=0;
+                            receipt=Json.Serialize(result);
+                        }
+                    }
+                    if(result.ContainsKey("lossy_ctex"))
                         Append("Godot · 有损贴图 "+result["lossy_ctex"]+"，差分 "+result["image_delta"]);
                     if(batch.Media.Enabled) {
                         Append("Godot · 采用视频 "+result["videos"]+" 段，保留音轨 "+result["soundtracks"]+" 条，Opus 配音 "+result["voices"]+" 段");
-                        foreach(var reason in (System.Collections.IEnumerable)result["notes"])Append("Godot · "+reason);
                     }
+                    if(result.ContainsKey("notes"))
+                        foreach(var reason in (System.Collections.IEnumerable)result["notes"])Append("Godot · "+reason);
                     Append("Godot · 合并 "+result["duplicates"]+" 项，重编码 "+result["webp"]+" 张，复核 "+result["verified"]+" 项，节省 "+CompressionRatio.Format(Convert.ToInt64(result["saved"])));
                     if(Convert.ToInt64(result["saved"])==0)Append("未发现可缩小的资源，副本保留原包。");
                 }
@@ -960,11 +973,21 @@ public partial class Library : Form {
             }
             else {
                 object input = unity ? (object)new { action=batch.Repack?"unity-repack":diff?"unity-diff":null, library_layout=batch.Repack?g.kind=="Unity Delta":diff, unity_diff=diff, root=g.Root, exe=Path.GetFileName(g.exe), dest=output, lzma=option%2==1, crunch=!diff && option>1 && (batch.Repack || g.kind=="原版"), with_bundles=batch.WithBundles, preview=dry, quality=batch.Quality, threads=batch.Threads }
-                    : new { root=g.Root, engine=g.engine, dest=output, rgssDelta=batch.RgssDelta, diffcut=batch.RpgDiffcut, shared=batch.Shared, exe=Path.GetFileName(g.exe), level=batch.Level, workers=batch.Workers,
-                            delta_mode=batch.DeltaMode, image_format=batch.ImageFormat, image_reencode=batch.ImageReencode, webp_method=batch.WebPMethod, webp_quality=batch.WebPQuality, audio=batch.Audio, video=batch.Video, video_preset=batch.Video==null?null:batch.VideoPreset, video_crf=batch.Video==null?(int?)null:batch.VideoCrf };
+                    : new { root=g.Root, engine=g.engine, dest=output, diffcut=batch.RpgDiffcut, shared=batch.Shared, exe=Path.GetFileName(g.exe), level=batch.Level, workers=batch.Workers,
+                            delta_mode=batch.DeltaMode, image_format=batch.ImageFormat, image_reencode=batch.ImageReencode, webp_compensation=batch.WebPCompensation, webp_method=batch.WebPMethod, webp_quality=batch.WebPQuality, audio=batch.Audio, video=batch.Video, video_preset=batch.Video==null?null:batch.VideoPreset, video_crf=batch.Video==null?(int?)null:batch.VideoCrf };
                 if(unity && (batch.Audio>0 || batch.Video!=null))
                     Append("Unity · 内置影音保留原编码与索引。"+(batch.Lzx?"静态资源将应用无损 LZX。":"可在右侧磁盘压缩选择仅影音和资源包。"));
-                await RunPython(unity ? "unity.py" : "rpg/delta.py", input,token,stage);
+                try {
+                    await RunPython(unity ? "unity.py" : "rpg/delta.py", input,token,stage);
+                } catch(IOException ex) {
+                    if(!g.IsRgss || !batch.Lzx || !ex.Message.Contains("计入索引后无净收益") || Directory.Exists(output))throw;
+                    rgssPlain=true;
+                }
+                if(rgssPlain) {
+                    Append("RGSS · 计入索引后无净收益，仅对原样副本应用 LZX。");
+                    suffix="";
+                    await Task.Run(()=>CopyTree(g.Root,output,token,new byte[1024*1024]),token);
+                }
             }
             token.ThrowIfCancellationRequested();
             if (dry) return;
@@ -988,7 +1011,7 @@ public partial class Library : Form {
                 if (!Paths.Equals(LibraryEntry(output), marker) || Game.Read(marker).engine != g.engine || File.Exists(exe))
                     throw new IOException("无法验证公共运行库入口。");
             } else {
-                if (!File.Exists(exe) || (!raw && (unity ? Game.Read(exe).kind!=(diff?"Unity Delta":"UnityFS") : g.engine=="Godot" ? Game.Read(exe).kind!="PCK 裁剪" : g.engine=="Kirikiri" ? Game.Read(exe).kind!="Kiri LZ4" : !Game.Read(exe).ProcessedRpg)))
+                if (!File.Exists(exe) || (!raw && (unity ? Game.Read(exe).kind!=(diff?"Unity Delta":"UnityFS") : g.engine=="Godot" ? Game.Read(exe).kind!="PCK 裁剪" : g.engine=="Kirikiri" ? Game.Read(exe).kind!="Kiri LZ4" : rgssPlain ? Game.Read(exe).kind!="原版" : !Game.Read(exe).ProcessedRpg)))
                     throw new IOException("无法验证成品启动程序。");
                 var manifest = Path.Combine(output, ".diffcut-entry");
                 if (!Paths.Equals(LibraryEntry(output), exe) || !Paths.Equals(EntryPoint(output), exe))
@@ -1226,7 +1249,7 @@ public partial class Library : Form {
         if(args.Length==2 && args[0]=="--lan-cut") return LanHost.Cut(args[1]);
         if(args.Length==1 && args[0]=="--bluebox") {
             Application.EnableVisualStyles();
-            using(var window=new Library()) {
+            using(var window=new Library(false)) {
                 window.Shown+=(sender,e)=>window.BeginInvoke(new Action(window.BrowseImages));
                 Application.Run(window);
             }

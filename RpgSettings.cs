@@ -108,7 +108,7 @@ internal sealed partial class SettingsDialog {
         r.Note(()=>new[]{"无损 PNG 保留原像素，仅在文件变小时替换。","有损 PNG 减少 RGB 色阶，保留透明度。画质损失不可逆。",
             "无损 WebP 保留原像素，部分运行库显示半透明边缘时有取整差异。",
             "有损 WebP 仅用于背景、图片等目录。画质损失不可逆。",
-            "自动优先使用无损 WebP；旧运行库或半透明边缘有风险时用 PNG。"}[imageFormat.SelectedIndex]);
+            "自动逐图选择无损格式。启用补偿压缩的半透明 WebP，游玩时请保持补偿开启。"}[imageFormat.SelectedIndex]);
         r.Note(()=>imageFormat.SelectedIndex==0?"无损 PNG 使用固定压缩级别，无需调整画质。":imageFormat.SelectedIndex==2 || imageFormat.SelectedIndex==4?"无损编码力度只影响压缩耗时和体积，不降低画质。":"有损模式下，质量值越高，保留的细节通常越多。");
         r.Line();r.Title(()=>"引擎选项  ·  RPG Maker");
         r.Check(shared,"ShareRuntime","从游戏提取并共享 NW.js（测试）");
@@ -116,7 +116,7 @@ internal sealed partial class SettingsDialog {
         imageReencode.Enabled=false;imageReencode.TabStop=false;imageReencode.AutoCheck=false;imageReencode.Cursor=Cursors.Default;
         imageReencode.AccessibleDescription="开启后将存储编码差分，体积无明显减小，性能开销大幅增加。";
         r.Choice("无损差分等级  ·  zlib",level,"Level");r.Choice("重编码方式",deltaMode,"DeltaMode");
-        r.Note("图像重编码已锁定，差分等级和重编码方式随之停用。");
+        r.Note("不支持图集时改用无损差分。关闭差分后，图片独立保存。");
         r.Media(audioEnabled,videoEnabled,"","MV / MZ");r.Note("音频和视频均为有损压缩。可在左侧对应页面调整编码参数。");
 
         var u=new Sheet(this,2,"Unity");
@@ -144,6 +144,10 @@ internal sealed partial class SettingsDialog {
         g.Line();g.Title(()=>"引擎选项  ·  Godot");
         g.Check(optDelta,"GodotDelta","启用 CTEX 差分（需开启 Diffcut 去重）");
         g.Check(optSkipProject,"GodotSkipProject","导入时询问是否排除附带工程");
+        if(editingProfile==null) {
+            g.Check(optRuntime,"GodotShareRuntime","新入库游戏共用 Godot 播放组件（实验）");
+            g.Note("需从启动器运行。启动时临时复制组件，退出后清理，导出时自动补齐。");
+        }
         g.Media(godotAudioEnabled,godotVideoEnabled,"Godot","Godot");
         g.Check(optExtraMP3,"GodotExtraMP3","同时压缩 MP3（需开启音频压缩）");
         g.Note("音频和视频均为有损压缩。可在左侧对应页面调整编码参数。");

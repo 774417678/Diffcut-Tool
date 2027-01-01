@@ -17,12 +17,12 @@ public partial class Library {
         share.Checked=storage.share;rpg.SelectedIndex=Array.IndexOf(Presets.Levels,storage.level);
         jobs.Invalidate();ShowSelection();BindProfiles();
     }
-    StoragePaths VisibleSettings(){
-        var s=storage.Draft();s.level=Presets.Levels[rpg.SelectedIndex];s.unity=codec.SelectedIndex;
+    StoragePaths VisibleSettings(bool editing=true){
+        var s=editing?storage.Draft():storage.WorkerSettings();s.level=Presets.Levels[rpg.SelectedIndex];s.unity=codec.SelectedIndex;
         s.share=share.Checked;s.unityDiff=unityDiff.Checked;return s;
     }
     void CommitSelection(StoragePaths s,string id){
-        s.profiles.Select(id,s);s.Save();storage=s;SyncProfileControls();
+        s.profiles.Select(id,s);s.CommitCompression(s.profiles);storage=s;SyncProfileControls();
         Append("压缩预设："+s.profiles.Current.name+(busy?"（下批生效）":""));
     }
     void SwitchProfile(int i){
@@ -101,10 +101,7 @@ internal sealed partial class SettingsDialog {
         SelectPage(1);
     }
     void CaptureActive(StoragePaths s){
-        if(!profiles.Current.Matches(s)){
-            if(profiles.active!="none")profiles.active="none";
-            profiles.Current.Capture(s);
-        }
+        profiles.Track(s);
     }
     void LoadProfile(CompressionProfile p){var s=ReadControls();p.Apply(s);foreach(int n in children)LoadPage(s,n);}
     void RefreshProfiles(CompressionProfile selected){

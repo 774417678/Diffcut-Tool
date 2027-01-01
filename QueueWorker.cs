@@ -72,11 +72,12 @@ public partial class Library {
         }
     }
     static bool GodotEnabled {get{return storage.godotLossy || storage.lzx || storage.godotDiffcut || storage.godotWebpEnabled || storage.godotAudioEnabled || storage.godotVideo!="keep";}}
-    static CompressionSupport SupportFor(Game game,bool bundles,bool godotEnabled) {
+    static CompressionSupport SupportFor(Game game,bool bundles,bool godotEnabled,bool rpgDiffcut) {
         if(game.engine=="Godot" && game.kind=="原版" && !godotEnabled)return CompressionSupport.Disabled;
         if(game.kind=="UnityFS")return bundles?CompressionSupport.Available:CompressionSupport.Disabled;
         if(game.kind!="原版")return CompressionSupport.AlreadyPacked;
-        if(game.ExperimentalDelta)return CompressionSupport.Unavailable;
+        if(game.ExperimentalDelta && !rpgDiffcut)return CompressionSupport.Unavailable;
+        if(game.IsRgss && (String.IsNullOrEmpty(game.exe) || !File.Exists(Path.Combine(game.Root,"Game.ini"))))return CompressionSupport.Unavailable;
         if(game.engine=="Godot" || game.engine=="Unity" || game.engine=="Kirikiri" || game.IsRgss || game.engine=="MV" || game.engine=="MZ")
             return CompressionSupport.Available;
         return CompressionSupport.Unavailable;
@@ -91,7 +92,7 @@ public partial class Library {
     }
     CompressionPlan PlanFor(Game game) {
         if(activeBatch!=null)return activeBatch.PlanFor(game);
-        return new CompressionPlan(SupportFor(game,storage.withBundles || unityDiff.Checked,GodotEnabled),storage.ntfs,false,storage.lzx);
+        return new CompressionPlan(SupportFor(game,storage.withBundles || unityDiff.Checked,GodotEnabled,storage.rpgDiffcut),storage.ntfs,false,storage.lzx);
     }
     bool CanProcess(Game game) {
         var plan=PlanFor(game);
@@ -102,7 +103,7 @@ public partial class Library {
         // Original Unity players may ship a main container without a DCTool receipt.
         if(game.kind=="UnityFS")return game.OriginalBytes==0 && !game.Has("_pack_info.json");
         // A previous NTFS fallback must not hide a newly registered compressor.
-        var support=SupportFor(game,true,GodotEnabled);
+        var support=SupportFor(game,true,GodotEnabled,storage.rpgDiffcut);
         return support==CompressionSupport.Available ||
                (support==CompressionSupport.Unavailable && !game.NtfsEnabled && !storage.lzx);
     }
@@ -128,7 +129,7 @@ public partial class Library {
 
     internal async Task CompressLibraryGame(Game selected,Func<string,bool> confirm) {
         var game=ReadCompressionSource(selected);
-        var support=SupportFor(game,storage.withBundles || storage.unityDiff,GodotEnabled);
+        var support=SupportFor(game,storage.withBundles || storage.unityDiff,GodotEnabled,storage.rpgDiffcut);
         if(support==CompressionSupport.Disabled || support==CompressionSupport.AlreadyPacked)
             throw new IOException("当前压缩方案未启用。请检查压缩参数，已有容器也可以使用「重打包」。");
         bool fallback=support==CompressionSupport.Unavailable;
@@ -191,7 +192,7 @@ public partial class Library {
     sealed class Batch {
         internal string UnityLabel {get{return UnityLabelFor(Codec);}}
         internal readonly string ImageFormat;
-        internal readonly bool ImageReencode;
+        internal readonly bool ImageReencode, WebPCompensation;
         internal readonly string Video, VideoPreset;
         internal readonly int VideoCrf;
         internal readonly int Codec, Quality, Threads, Level, Workers, DeltaMode, WebP, WebPMethod, WebPQuality, Audio;
@@ -199,35 +200,35 @@ public partial class Library {
         internal readonly int KiriWorkers,KiriLevel;
         internal readonly GodotMedia Media;
         internal readonly int GodotWorkers,GodotMethod,GodotQuality,GodotLossyQuality;
-        internal readonly bool GodotExtraMP3,GodotLossy,Lzx,GodotSkipProject,GodotDelta,GodotWebp,GodotDiffcut,RpgDiffcut;
+        internal readonly bool GodotShareRuntime,GodotExtraMP3,GodotLossy,Lzx,GodotSkipProject,GodotDelta,GodotWebp,GodotDiffcut,RpgDiffcut;
         internal readonly bool KiriDelta,KiriPimg,KiriAudio,KiriVideo;
         internal readonly string Ntfs;
         internal readonly CancellationToken Token;
         internal CompressionPlan PlanFor(Game game) {
-            var support=Repack?CompressionSupport.Available:SupportFor(game,WithBundles,GodotLossy || Lzx || GodotDiffcut || GodotWebp || Media.Enabled);
+            var support=Repack?CompressionSupport.Available:SupportFor(game,WithBundles,GodotLossy || Lzx || GodotDiffcut || GodotWebp || Media.Enabled,RpgDiffcut);
             return new CompressionPlan(support,Ntfs,Raw,Lzx);
         }
         internal Batch(Library ui,CancellationToken token,bool raw,StoragePaths repack=null,bool fromLibrary=false) {
-            Raw=raw;Repack=repack!=null;Ntfs=storage.ntfs;
-            var options=repack??storage;
-            Codec=Repack || fromLibrary?options.unity:ui.codec.SelectedIndex;
+            var options=repack!=null || fromLibrary ? (repack??storage).WorkerSettings() : ui.VisibleSettings(false);
+            Raw=raw;Repack=repack!=null;Ntfs=options.ntfs;
+            Codec=options.unity;
             Quality=options.quality;Threads=options.threads;
-            UnityDiff=Repack || fromLibrary?options.unityDiff:ui.unityDiff.Checked;
-            WithBundles=options.withBundles || UnityDiff;RgssDelta=storage.rgssDelta;
+            UnityDiff=options.unityDiff;
+            WithBundles=options.withBundles || UnityDiff;RgssDelta=options.rgssDelta;
             RpgDiffcut=options.rpgDiffcut;GodotDiffcut=options.godotDiffcut;
             Media=new GodotMedia(options);
-            GodotExtraMP3=options.godotExtraMP3;GodotLossy=options.godotLossy;Lzx=storage.lzx;GodotSkipProject=options.godotSkipProject;GodotDelta=options.godotDelta;
+            GodotShareRuntime=options.godotShareRuntime;GodotExtraMP3=options.godotExtraMP3;GodotLossy=options.godotLossy;Lzx=options.lzx;GodotSkipProject=options.godotSkipProject;GodotDelta=options.godotDelta;
             GodotWorkers=options.godotWorkers;GodotWebp=options.godotWebpEnabled;
             GodotMethod=options.godotWebpMethod;GodotQuality=options.godotWebpQuality;GodotLossyQuality=options.godotLossyQuality;
-            KiriWorkers=storage.kiriWorkers;KiriLevel=storage.kiriHigh?storage.kiriLevel:0;
-            KiriDelta=storage.kiriDelta;KiriPimg=storage.kiriPimg;
-            KiriAudio=storage.kiriAudioEnabled;KiriVideo=storage.kiriVideoEnabled;
-            Video=storage.videoEnabled?storage.videoCodec:null;
-            VideoPreset=storage.VideoPreset; VideoCrf=storage.VideoCrf;
-            Audio=storage.audioEnabled?storage.AudioProfile:0;
-            ImageFormat=storage.imageFormat;ImageReencode=storage.imageReencode;
-            DeltaMode=storage.deltaMode;WebP=storage.webp;WebPMethod=storage.webpMethod;WebPQuality=storage.webpQuality;
-            Level=fromLibrary?storage.level:Presets.Levels[ui.rpg.SelectedIndex];Workers=storage.workers;Shared=fromLibrary?storage.share:ui.share.Checked;Token=token;
+            KiriWorkers=options.kiriWorkers;KiriLevel=options.kiriHigh?options.kiriLevel:0;
+            KiriDelta=options.kiriDelta;KiriPimg=options.kiriPimg;
+            KiriAudio=options.kiriAudioEnabled;KiriVideo=options.kiriVideoEnabled;
+            Video=options.videoEnabled?options.videoCodec:null;
+            VideoPreset=options.VideoPreset; VideoCrf=options.VideoCrf;
+            Audio=options.audioEnabled?options.AudioProfile:0;
+            ImageFormat=options.imageFormat;ImageReencode=options.imageReencode;WebPCompensation=options.webpCompensation;
+            DeltaMode=options.deltaMode;WebP=options.webp;WebPMethod=options.webpMethod;WebPQuality=options.webpQuality;
+            Level=options.level;Workers=options.workers;Shared=options.share;Token=token;
         }
     }
     CancellationTokenSource running;

@@ -180,6 +180,12 @@ class WebPTests(unittest.TestCase):
         for mode in (0, 1, 2):
             dest = self.base/str(mode)
             result = delta.build(self.web, 'MZ', dest, webp=mode)
+            if mode==2:
+                self.assertEqual((result['deltas'],result['webp']),(0,3))
+                self.assertFalse((dest/'js/cgt-index.json').exists())
+                self.assertEqual((dest/'img/pictures/a.png').read_bytes(),(dest/'img/pictures/b.png').read_bytes())
+                self.assertTrue((dest/'img/pictures/b.png').read_bytes().startswith(b'RIFF'))
+                continue
             self.assertEqual((result['deltas'], result['webp']), (1, int(mode!=0)))
             self.assertEqual((dest/'img/pictures/a.png').read_bytes(), raw)
             self.assertTrue((dest/'img/pictures/b.png').read_bytes().startswith(b'CGTDELTA'))

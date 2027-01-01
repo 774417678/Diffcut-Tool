@@ -48,6 +48,11 @@ public sealed class CompressionProfiles {
         if(!b.entries.Any(x=>x.id==b.active) || !b.Current.Matches(s))b.active="none";
         if(b.active=="none")b.Current.Capture(s);s.profiles=b;return b;
     }
+    internal void Track(StoragePaths s){
+        if(Current.Matches(s))return;
+        active="none";
+        Current.Capture(s);
+    }
     internal void Select(string id,StoragePaths s){
         var p=entries.First(x=>x.id==id);active=p.id;p.Apply(s);
     }
@@ -115,7 +120,7 @@ public sealed class CompressionProfiles {
         }
     }
     internal static void SnapshotLan(string folder){
-        var global=StoragePaths.Load();var s=global.profiles.lan.Read();
+        var global=StoragePaths.Load();var s=global.profiles.lan.Read().WorkerSettings();
         var args=new {diffcut=s.rpgDiffcut,level=s.level,workers=Math.Min(8,global.workers),webp=s.webp,webp_method=s.webpMethod,webp_quality=s.webpQuality,
             image_format=s.imageFormat,image_reencode=s.imageReencode,delta_mode=s.deltaMode,audio=s.audioEnabled?s.AudioProfile:0,
             video=s.videoEnabled?s.videoCodec:null,video_preset=s.videoEnabled?s.VideoPreset:null,video_crf=s.videoEnabled?(int?)s.VideoCrf:null};

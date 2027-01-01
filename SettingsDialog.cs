@@ -24,6 +24,7 @@ internal sealed partial class SettingsDialog : Form, IMessageFilter {
     string GodotVideoMode { get { return StoragePaths.GodotVideos[godotVideo.SelectedIndex+1]; } }
     readonly NumericUpDown godotWorkers=new NumericUpDown(), godotTheoraQuality=new NumericUpDown(), godotAv1Preset=new NumericUpDown(), godotAv1Crf=new NumericUpDown();
     readonly NumericUpDown godotWebpMethod=new NumericUpDown(), godotWebpQuality=new NumericUpDown();
+    readonly CheckBox optRuntime=new CheckBox();
     readonly CheckBox optExtraMP3=new CheckBox(),optLzx=new CheckBox(),optSkipProject=new CheckBox(),optDelta=new CheckBox();
     readonly CheckBox godotAudioEnabled=new CheckBox(), godotVideoEnabled=new CheckBox();
     readonly CheckBox customRate=new CheckBox(), customPreset=new CheckBox(), customCrf=new CheckBox(), customQuality=new CheckBox();
@@ -114,7 +115,7 @@ internal sealed partial class SettingsDialog : Form, IMessageFilter {
         compression.LeftAligned=checkUpdate.LeftAligned=release.LeftAligned=true;
         FormClosed+=(s,e)=>checking.Cancel();
         Place(theme,462,96,216);
-        Check(updates,"启动时在后台检查新版和公告",158);Check(twice,"双击游戏头像或名称启动游戏",190);twice.Width=326;
+        Check(updates,"启动时检查新版和公告，有新内容时弹窗",158);Check(twice,"双击游戏头像或名称启动游戏",190);twice.Width=326;
         defaultPath.Name="DefaultGameLibrary";defaultPath.ReadOnly=true;defaultPath.BorderStyle=BorderStyle.None;defaultPath.Tag="input";
         defaultPath.Text=new StoragePaths().Games;Place(defaultPath,228,263,314);
         resetPath=ButtonAt("恢复默认路径","normal",552,253,126,()=>path.Text=defaultPath.Text);
@@ -144,7 +145,7 @@ internal sealed partial class SettingsDialog : Form, IMessageFilter {
         path.ReadOnly=locked;browse.Enabled=resetPath.Enabled=!locked;
         permissions=ButtonAt("目录权限…","normal",552,190,126,delegate {DirectoryLabels.Show(this);});
         permissions.OnPaper=true;permissions.Enabled=!locked;
-        DiffcutSwitch(rpgDiffcut,"RpgDiffcut","RPG Maker 图片差分与图集");
+        DiffcutSwitch(rpgDiffcut,"RpgDiffcut","RPG Maker 图片差分与图集（含 RGSS 外置 PNG）");
         DiffcutSwitch(godotDiffcut,"GodotDiffcut","Godot PCK 相同资源去重");
         DiffcutSwitch(kiriDelta,"KiriDelta","Kirikiri 图片差分与重复数据合并");
         DiffcutSwitch(unityDiff,"UnityDiff","Unity 图片差分（实验性）");
@@ -201,7 +202,7 @@ internal sealed partial class SettingsDialog : Form, IMessageFilter {
         method.Enabled=imageFormat.SelectedIndex>=2;
         webQuality.Enabled=imageFormat.SelectedIndex!=0;
         webQuality.AccessibleName=(imageFormat.SelectedIndex==2 || imageFormat.SelectedIndex==4?"无损编码力度":"有损图像质量")+"  ·  0–100";
-        level.Enabled=deltaMode.Enabled=rpgDiffcut.Checked && imageReencode.Checked;pages[1].RefreshRows();
+        level.Enabled=rpgDiffcut.Checked;deltaMode.Enabled=rpgDiffcut.Checked && imageReencode.Checked;pages[1].RefreshRows();
         Invalidate();
     }
     void UpdateUnity() {
@@ -253,7 +254,7 @@ internal sealed partial class SettingsDialog : Form, IMessageFilter {
         if(n==4){ntfs.SelectedIndex=Array.IndexOf(ntfsModes,input.ntfs);optLzx.Checked=input.lzx;}
         if(n==5){deltaWorkers.SelectedIndex=StoragePaths.ValidDeltaWorkers(input.deltaWorkers);deltaReuse.Checked=input.deltaReuse;deltaDirect.Checked=input.deltaDirect;webpCompensation.Checked=input.webpCompensation;}
         if(n==3){
-            optExtraMP3.Checked=input.godotExtraMP3;godotLossyQuality.Value=input.godotLossyQuality;optSkipProject.Checked=input.godotSkipProject;optDelta.Checked=input.godotDelta;
+            optRuntime.Checked=input.godotShareRuntime;optExtraMP3.Checked=input.godotExtraMP3;godotLossyQuality.Value=input.godotLossyQuality;optSkipProject.Checked=input.godotSkipProject;optDelta.Checked=input.godotDelta;
             godotDiffcut.Checked=input.godotDiffcut;godotAudioEnabled.Checked=input.godotAudioEnabled;godotVideoEnabled.Checked=input.godotVideo!="keep";
             godotImageFormat.SelectedIndex=(input.godotWebpEnabled?1:0)|(input.godotLossy?2:0);godotWorkers.Value=input.godotWorkers;
             godotWebpMethod.Value=input.godotWebpMethod; godotWebpQuality.Value=input.godotWebpQuality;
@@ -263,7 +264,7 @@ internal sealed partial class SettingsDialog : Form, IMessageFilter {
     }
     StoragePaths ReadControls() {
             var next=new StoragePaths {agent=agent.Checked,game=path.Text,runtime=runtimePath.Text,theme=modes[theme.SelectedIndex],updates=updates.Checked,doubleClick=twice.Checked,
-                rpgDiffcut=rpgDiffcut.Checked,godotDiffcut=godotDiffcut.Checked,deltaMode=deltaMode.SelectedIndex,share=shared.Checked,rgssDelta=false,level=Presets.Levels[level.SelectedIndex],workers=(int)workers.Value,deltaWorkers=deltaWorkers.SelectedIndex,deltaReuse=deltaReuse.Checked,deltaDirect=deltaDirect.Checked,webpCompensation=webpCompensation.Checked,
+                rpgDiffcut=rpgDiffcut.Checked,godotDiffcut=godotDiffcut.Checked,deltaMode=deltaMode.SelectedIndex,share=shared.Checked,level=Presets.Levels[level.SelectedIndex],workers=(int)workers.Value,deltaWorkers=deltaWorkers.SelectedIndex,deltaReuse=deltaReuse.Checked,deltaDirect=deltaDirect.Checked,webpCompensation=webpCompensation.Checked,
                 imageFormat=StoragePaths.Formats[imageFormat.SelectedIndex],imageReencode=imageReencode.Checked,webpMethod=(int)method.Value,webpQuality=(int)webQuality.Value,
                 videoEnabled=videoEnabled.Checked,videoCodec=videoCodec.SelectedIndex==1?"hevc":"av1",
                 audioEnabled=audioEnabled.Checked,audioCodec=audioCodec.SelectedIndex==1?"opus":"vorbis",
@@ -271,7 +272,7 @@ internal sealed partial class SettingsDialog : Form, IMessageFilter {
                 av1Preset=(int)av1Preset.Value,av1Crf=(int)av1Crf.Value,hevcPreset=StoragePaths.HevcPresets[hevcPreset.SelectedIndex],hevcCrf=(int)hevcCrf.Value,
                 kiriLevel=(int)kiriLevel.Value,kiriWorkers=(int)kiriWorkers.Value,kiriHigh=kiriFormat.SelectedIndex==1,kiriDelta=kiriDelta.Checked,kiriPimg=kiriPimg.Checked,
                 kiriAudioEnabled=kiriAudioEnabled.Checked,kiriVideoEnabled=kiriVideoEnabled.Checked,
-                godotExtraMP3=optExtraMP3.Checked,godotLossy=GodotLossyOn,godotLossyQuality=(int)godotLossyQuality.Value,lzx=optLzx.Checked,godotSkipProject=optSkipProject.Checked,godotDelta=optDelta.Checked,
+                godotShareRuntime=optRuntime.Checked,godotExtraMP3=optExtraMP3.Checked,godotLossy=GodotLossyOn,godotLossyQuality=(int)godotLossyQuality.Value,lzx=optLzx.Checked,godotSkipProject=optSkipProject.Checked,godotDelta=optDelta.Checked,
                 godotAudioEnabled=godotAudioEnabled.Checked,godotOpusRate=(int)godotRate.Value,godotCustomRate=customRate.Checked,
                 godotCustomPreset=customPreset.Checked,godotCustomCrf=customCrf.Checked,godotCustomQuality=customQuality.Checked,
                 godotWebpEnabled=GodotLosslessOn,godotLastVideo=GodotVideoMode,
@@ -284,7 +285,7 @@ internal sealed partial class SettingsDialog : Form, IMessageFilter {
     void SaveSettings() {
         try {
             var next=ReadControls();
-            if(!repack && editingProfile==null){CaptureActive(next);next.profiles=profiles;next.Save();if(originalLogin!=lanLogin.Checked){
+            if(!repack && editingProfile==null){next.CommitCompression(profiles);if(originalLogin!=lanLogin.Checked){
                 try{LanHost.ApplyLogin(lanLogin.Checked);}catch(Exception e){SelectPage(10);MessageBox.Show(this,"其他设置已保存，自启设置失败："+e.Message,Text);return;}
             }}
             Result=next;DialogResult=DialogResult.OK;

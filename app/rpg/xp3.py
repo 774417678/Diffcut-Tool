@@ -167,6 +167,6 @@ def layout(path):
             for flags,off,n,m in row[3]:
                 if not m:continue
                 bounds.update((off,off+m))
-                if not flags and row[0].lower().endswith(('.bmp','.tlg','.pimg','.png','.tga','.webp','.jpg','.jpeg')):
+                if flags in (0,1) and row[0].lower().endswith(('.bmp','.tlg','.pimg','.png','.tga','.webp','.jpg','.jpeg')):
                     images.add((off,off+m))
     return sorted(bounds),images,dict(status=stats['status'],verified=len(rows),protected=stats['protected'])

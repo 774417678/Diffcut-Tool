@@ -31,20 +31,32 @@ def nw_version(root):
         pass
     return None
 
-def resolve(root, fmt):
+def resolve_formats(root, fmt, compensate=False):
+    """Return independent format, atlas format and loose alpha compensation."""
     if fmt not in FORMATS:
         raise ValueError('无效的图像存储格式')
     if fmt != 'auto':
-        return fmt
+        return fmt, fmt, False
     version = nw_version(root)
-    if version and version <= LAST_TESTED_AFFECTED:
-        label = '.'.join(map(str,version)) if any(version) else '旧版 Chromium'
-        print('auto · 检测到 NW.js ' + label + '，使用无损 PNG', flush=True)
-        return 'png'
-    if not version and any((root/n).is_file() for n in ('nw.pak','nw.dll','icudt.dll')):
-        print('auto · 无法确认 NW.js 版本，保留无损 PNG', flush=True)
-        return 'png'
-    return 'auto'
+    if version is None or not any(version):
+        if any((root/n).is_file() for n in ('nw.pak','nw.dll','icudt.dll')):
+            print('auto · 无法确认 NW.js 版本，保留无损 PNG', flush=True)
+            return 'png', 'png', False
+        return 'auto', 'auto', False
+    # Only independent images go through the MV Bitmap compensation path.
+    # Leave old-runtime atlases unchanged. Unknown runtimes cannot opt in.
+    if version <= LAST_TESTED_AFFECTED:
+        supported = compensate and version == (0, 82, 0) and native_webp_supported(root)
+        label = '.'.join(map(str,version))
+        print('auto · NW.js ' + label + ' · PNG 图集 · 独立图片逐张判断' +
+              ('（含 WebP 补偿）' if supported else '（半透明保留 PNG）'), flush=True)
+        return 'auto', 'png', supported
+    return 'auto', 'auto', False
+
+
+def resolve(root, fmt):
+    return resolve_formats(root, fmt)[0]
+
 
 def choose(fmt, image):
     if fmt != 'auto':

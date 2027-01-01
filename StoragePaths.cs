@@ -8,6 +8,20 @@ public sealed class StoragePaths {
     internal const int DefaultWorkers = 12, DefaultUnityThreads = 14, DefaultKiriWorkers = 8, DefaultGodotWorkers = 12;
     internal const int DefaultDeltaWorkers = 2, MaxDeltaWorkers = 4;
     public CompressionProfiles profiles {get;set;}
+    // Shared commit for a template applied to a draft and an edited settings dialog.
+    internal void CommitCompression(CompressionProfiles book) {
+        Normalize();
+        profiles=book;
+        book.Track(this);
+        Save();
+    }
+    // The worker never receives a template id, a profile collection or a live control.
+    internal StoragePaths WorkerSettings() {
+        var s=(StoragePaths)MemberwiseClone();
+        s.profiles=null;
+        s.Normalize();
+        return s;
+    }
     internal StoragePaths Draft(){var s=(StoragePaths)MemberwiseClone();s.profiles=profiles==null?null:profiles.Copy();return s;}
     public string runtime { get; set; }
     public string game { get; set; }
@@ -26,6 +40,7 @@ public sealed class StoragePaths {
     public int godotLossyQuality { get; set; }
     public bool lzx { get; set; }
     public bool godotLzx { get{return false;} set{if(value)lzx=true;} } // migrate lab settings
+    public bool godotShareRuntime { get; set; }
     public bool godotSkipProject { get; set; }
     public bool godotDelta { get; set; }
     public bool godotDiffcut { get; set; }
@@ -99,6 +114,7 @@ public sealed class StoragePaths {
         godotVideo="keep"; godotWorkers=DefaultGodotWorkers; godotTheoraQuality=6; godotAv1Preset=8; godotAv1Crf=35; godotWebpMethod=6; godotWebpQuality=92; godotLossyQuality=72;
     }
     internal void Normalize() {
+        rgssDelta=rpgDiffcut; // legacy serialized alias, not an independent switch
         if (theme != "light" && theme != "dark" && theme != "system") theme = "dark";
         if (level != 1 && level != 3 && level != 6 && level != 9) level = 9;
         if (workers < 1 || workers > 16) workers = DefaultWorkers;
@@ -185,7 +201,7 @@ public sealed class StoragePaths {
         try {
             Normalize();
             File.WriteAllText(temp, new JavaScriptSerializer().Serialize(new { profiles, game=Portable(Games), runtime=Portable(Runtimes), theme, agent, updates, doubleClick,
-                rpgDiffcut, godotDiffcut, godotExtraMP3, godotLossy, godotLossyQuality, lzx, godotSkipProject, godotDelta, level, workers, deltaWorkers, deltaMode, deltaReuse, deltaDirect, webpCompensation, rgssDelta, share, imageFormat, imageReencode, webp, webpMethod, webpQuality, audioEnabled, audioCodec, audioQuality, opusRate, videoEnabled, videoCodec, av1Preset, av1Crf, hevcPreset, hevcCrf,
+                rpgDiffcut, godotDiffcut, godotExtraMP3, godotLossy, godotLossyQuality, lzx, godotShareRuntime, godotSkipProject, godotDelta, level, workers, deltaWorkers, deltaMode, deltaReuse, deltaDirect, webpCompensation, rgssDelta, share, imageFormat, imageReencode, webp, webpMethod, webpQuality, audioEnabled, audioCodec, audioQuality, opusRate, videoEnabled, videoCodec, av1Preset, av1Crf, hevcPreset, hevcCrf,
                 kiriWorkers, kiriLevel, kiriDelta, kiriPimg, kiriHigh, kiriAudioEnabled, kiriVideoEnabled,
                 godotAudioEnabled, godotOpusRate, godotCustomRate, godotCustomPreset, godotCustomCrf, godotCustomQuality, godotWebpEnabled, godotLastVideo,
                 godotVideo, godotWorkers, godotTheoraQuality, godotAv1Preset, godotAv1Crf, godotWebpMethod, godotWebpQuality, ntfs, unity, unityDiff, withBundles, quality, threads }));

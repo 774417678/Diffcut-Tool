@@ -87,7 +87,8 @@ def _spine_texture(path,web):
 
 
 class RPGImages(pipeline.ImageAdapter):
-    def __init__(self, root, web, stage, fmt='png', method=4, quality=90):
+    def __init__(self, root, web, stage, fmt='png', method=4, quality=90, wrapped_level=None):
+        self.wrapped_level = wrapped_level
         self.fmt, self.method, self.quality = fmt, method, quality
         self.root = root
         self.web = web
@@ -126,6 +127,19 @@ class RPGImages(pipeline.ImageAdapter):
             member['exactFile']=[canvas_codec.digest(data),canvas_codec.digest(payload)]
 
     def write_atlas(self,path,base,record,ref,member,limit):
+        # MV 1.6: the atlas reader only accepts loose PNG. For a pair
+        # of MV containers use the existing lossless delta reader instead.
+        # Identical files are already handled by the pipeline before this call.
+        if (self.wrapped_level is not None and record['prefix']
+                and path.suffix.lower()==base.suffix.lower()=='.rpgmvp'
+                and not _spine_texture(path,self.web) and not _spine_texture(base,self.web)):
+            payload=pixels.encode(ref.raw,record['raw'],*ref.size,self.wrapped_level,
+                                  max_size=limit,base_digest=ref.digest,strategy=0)
+            if payload is None:return None
+            stored=self.write(path,payload)
+            if codec.decode(ref.raw,stored,*ref.size,restore=pixels.restore)!=record['raw']:
+                raise ValueError('MV 兼容差分回读不一致')
+            return member
         # Only the tested loose PNG format. Keep color management identical
         # for base and patch; never reuse a different profile on the base.
         if path.suffix.lower()!='.png' or base.suffix.lower()!='.png' or record['prefix'] or limit<350:
@@ -251,13 +265,19 @@ def _webp_color_ok(colors,meta):
                 (meta.get('gamma',0.45455)!=0.45455 or 'chromaticity' in meta)))
 
 
-def independent_bytes(path,web,key,fmt,method,quality):
+def independent_bytes(path,web,key,fmt,method,quality,compensate=False):
     if fmt.startswith('webp'):
         return webp_bytes(path,web,key,fmt=='webp-lossy',method,quality), 'webp'
     try:frame=_read_image(path,True,False)
     except (ValueError,OSError,Image.DecompressionBombError):return None,'png'
     image=frame.image()
-    if image_storage.choose(fmt,image)=='webp' and _webp_color_ok(frame.metadata['color'],frame.metadata['info']):
+    color,info=frame.metadata['color'],frame.metadata['info']
+    # Match delta-bridge.js dimensions and canCompensateWebP. Keep profiled
+    # translucent images on PNG, since the bridge needs straight RGBA.
+    allowed=(compensate and fmt=='auto' and not color and not info.get('icc_profile')
+             and image.width*image.height*4<=64*1024*1024 and max(image.size)<=16383
+             and path.stat().st_size<=80*1024*1024)
+    if (allowed or image_storage.choose(fmt,image)=='webp') and _webp_color_ok(color,info):
         return webp_bytes(path,web,key,False,method,quality,frame), 'webp'
     if fmt=='png-lossy':
         image=image_storage.reduce_rgb(image,quality)
@@ -496,6 +516,68 @@ require(path.join(home,'delta-bridge.js')).attach(window);
 }catch(e){window.stop();document.body.textContent='此裁剪版需要使用 Diffcut Tool 2.4.1 或更新版本启动，请将游戏目录添加到工具的游戏库。';console.error(e);}})();</script>'''.encode('utf8')
 
 
+def _select_images(root,web,mv16,members,choices,alternate,method,quality,cache):
+    """One-hop references stay byte-identical. Ties release the reference."""
+    def size(obj):return len(json.dumps(obj,ensure_ascii=False,separators=(',',':')).encode('utf8'))
+    def gain(p):return alternate.get(p,(None,0))[1]
+    def cost(p):return p.stat().st_size-gain(p)
+    def label(p):return size(p.relative_to(web).as_posix())+1 if p in alternate else 0
+    def lists(excluded):
+        result=0
+        for kind in ('png','webp'):
+            names=[p.relative_to(web).as_posix() for p,(k,_) in alternate.items() if k==kind and p not in excluded]
+            if names:
+                meta=dict(version=1,lossy=True,method=9 if kind=='png' else method,quality=quality,
+                          count=len(names),saved=sum(gain(web/n) for n in names),files=names)
+                if kind=='png':meta['codec']='PNG'
+                result+=size(meta)
+        return result
+    clean=lists(set());bridge=(HERE/'delta-bridge.js').stat().st_size+len(DELTA_TAG)+2
+    support=HERE/'cgt-png'
+    js=sum(f.stat().st_size for f in support.iterdir() if f.is_file() and f.name not in (PNG_IA32,PNG_ADDON))
+    native=support/PNG_ADDON
+    if not native.is_file():native=HERE/PNG_ADDON
+    addon=native.stat().st_size if native.is_file() else 0
+    x86=(support/PNG_IA32).stat().st_size if (support/PNG_IA32).is_file() else 0
+    shared_bridge=mv16 and any(k=='webp' for k,_ in alternate.values())
+    groups={};benefit={};sizes={}
+    for m in members:
+        p=web/m['name'];ref=web/m['base'];sizes[p]=choices[p].stat().st_size
+        benefit[p]=cost(p)+label(p)-sizes[p]-size(m)-1
+        if benefit[p]>0:groups.setdefault(ref,[]).append(m)
+    best=0;selected=[];compact=False
+    # Charge the WebP atlas decoder only if an atlas actually survives.
+    for allow in ([False,True] if _webp_atlas(members) else [False]):
+        refs=set();targets=set()
+        for ref,rows in groups.items():
+            paths=[web/m['name'] for m in rows if allow or not _webp_atlas([m])]
+            if sum(benefit[p] for p in paths)>gain(ref)+label(ref):
+                refs.add(ref);targets.update(paths)
+        if not targets:continue
+        rows=[m for m in members if web/m['name'] in targets]
+        index=dict(version=2,files=rows);extra=js+(0 if shared_bridge else bridge)
+        if any('atlas' in m for m in rows):
+            pkg=cache/'package.json';shutil.copyfile(root/pkg.name,pkg)
+            before=pkg.stat().st_size;canvas_codec.configure(cache,index);extra+=pkg.stat().st_size-before
+        plugin=web/'js/plugins/BB_CustomSaveWindow.js'
+        if web!=root and plugin.is_file():
+            probe=cache/'js/plugins'/plugin.name;probe.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(plugin,probe)
+            if guard_empty_slot(cache):
+                extra+=probe.stat().st_size-plugin.stat().st_size
+                index['slot_guard']=hashlib.sha256(probe.read_bytes()).hexdigest()
+        required=_webp_atlas(rows)
+        if required:extra+=addon+sum((HERE/f).stat().st_size for f in WEBP_SUPPORT)
+        net=sum(cost(p)-sizes[p] for p in targets)-sum(gain(p) for p in refs)
+        net+=clean-lists(refs|targets)-size(index)-extra
+        optional=x86+(0 if required else addon)
+        if net>best:
+            best=net;selected=rows;compact=net<=optional
+    print('有损择优 · 差分候选 %d · 单图胜出 %d · 最终差分 %d · 回退 %d · 扣除基准与必需组件净省 %d 字节'%
+          (len(members),sum(v>0 for v in benefit.values()),len(selected),len(members)-len(selected),best),flush=True)
+    return selected,compact
+
+
 def write_notices(root,engine,webp,audio,help_needed=True,external=False,video=None):
     if help_needed:
         text=('Diffcut Tool · RPG Maker MV / MZ 游戏库与裁剪工具\n'+REPO+'\n\n'
@@ -534,11 +616,11 @@ def write_notices(root,engine,webp,audio,help_needed=True,external=False,video=N
     path.write_text(json.dumps(record,ensure_ascii=False,indent=2)+'\n',encoding='utf8')
 
 
-def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_method=4,webp_quality=90,audio=0,delta_mode=0,image_format=None,image_reencode=False,video=None,video_preset=None,video_crf=None,diffcut=True):
+def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_method=4,webp_quality=90,audio=0,delta_mode=0,image_format=None,image_reencode=False,video=None,video_preset=None,video_crf=None,diffcut=True,webp_compensation=False):
     # Older clients supply only webp and delta_mode. Keep that protocol intact.
     if type(diffcut) is not bool:raise ValueError('无效的 Diffcut 选项')
     managed=image_format is not None
-    if type(image_reencode) is not bool or (managed and image_format not in image_storage.FORMATS):
+    if type(webp_compensation) is not bool or type(image_reencode) is not bool or (managed and image_format not in image_storage.FORMATS):
         raise ValueError('无效的图像存储设置')
     if type(delta_mode) is not int or delta_mode not in (0,1,2,3):raise ValueError('无效的差分模式')
     if diffcut and (not managed or image_reencode) and delta_mode in (1,2):print('像素掩码差分 · '+('快速' if delta_mode==1 else '体积优先'),flush=True)
@@ -561,7 +643,8 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
     web=root/'www' if engine=='MV' else root
     js=web/'js';html=(web/'index.html').read_bytes();body=re.search(br'<body\b[^>]*>',html,re.I)
     if not body or not (js/('rpg_core.js' if engine=='MV' else 'rmmz_core.js')).is_file():raise ValueError('不支持的网页结构')
-    fmt=image_storage.resolve(root,image_format) if managed else 'png'
+    core=(js/'rpg_core.js').read_bytes() if engine=='MV' else b''
+    mv16=bool(re.search(rb'RPGMAKER_VERSION\s*=\s*["\x27]1\.6\.',core))
     standalone=not diffcut
     if not diffcut:
         delta_mode=0
@@ -573,10 +656,10 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
         else:
             delta_mode=3
     if delta_mode==3:
-        if engine!='MV' or (managed and not (root/'package.json').is_file()) or not re.search(rb'RPGMAKER_VERSION\s*=\s*["\x27]1\.6\.',(js/'rpg_core.js').read_bytes()):
+        if not mv16 or (managed and not (root/'package.json').is_file()):
             delta_mode=0
-            standalone=managed
-            print('不满足 MV 图集条件 · '+('直接保存图片' if standalone else '使用兼容差分'),flush=True)
+            # Atlas eligibility is not the user's DiffCut switch.
+            print('不满足 MV 图集条件 · 使用兼容无损差分',flush=True)
     guard_webp = (js/'plugins'/'PixiApngAndGif.js').is_file()
     if not guard_webp and (js/'plugins.js').is_file():
         plugins=(js/'plugins.js').read_text(encoding='utf-8-sig', errors='replace')
@@ -587,15 +670,21 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
                 and str(p.get('name')).lower()=='pixiapngandgif' for p in entries)
         except ValueError:
             guard_webp=re.search(r'"name"\s*:\s*"PixiApngAndGif"\s*,\s*"status"\s*:\s*true\b', plugins, re.I)
+    fmt,atlas_fmt,compensate='png','png',False
+    if managed:
+        requested='png' if guard_webp and image_format!='png-lossy' else image_format
+        fmt,atlas_fmt,compensate=image_storage.resolve_formats(root,requested,
+            webp_compensation and mv16 and (root/'package.json').is_file()
+            and all(b'Bitmap.prototype.'+method in core for method in
+                    (b'_requestImage',b'decode',b'_clearImgInstance',b'_createCanvas',
+                     b'_createBaseTexture',b'_callLoadListeners',b'_onLoad')))
     if guard_webp:
         print('检测到 PixiApngAndGif.js，保留 PNG 格式，跳过 WebP 转码。', flush=True)
         webp=0
-        if fmt not in ('png','png-lossy'):fmt='png'
     if managed:
         webp={'png':0,'png-lossy':0,'webp':1,'webp-lossy':2,'auto':1}[fmt]
         print('图像存储格式 · '+fmt,flush=True)
-    atlas_fmt=fmt
-    if managed and delta_mode==3 and webp and not image_storage.native_webp_supported(root):
+    if managed and delta_mode==3 and atlas_fmt in ('webp','webp-lossy','auto') and not image_storage.native_webp_supported(root):
         # IA-32 PNG is supported, but there is no x86 synchronous WebP DLL.
         # Keep independent conversions intact and never emit an unreadable atlas.
         atlas_fmt='png'
@@ -615,6 +704,7 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
         if (web/'img') not in p.parents or p.suffix.lower() not in ('.rpgmvp','.png_','.png'):continue
         if any(part.lower()=='save' for part in p.relative_to(web/'img').parts[:-1]):continue
         size=p.stat().st_size
+        if diffcut and managed and not image_reencode and _spine_texture(p,web):continue
         if size>620:sizes[p]=(p.suffix.lower(),size)
     paths=sorted(sizes,key=lambda p:p.as_posix())
     if (root/'.diffcut-nw').exists() or (root/'.diffcut-nw.json').exists():raise ValueError('请选择未共享的原版游戏')
@@ -668,25 +758,43 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
             if standalone:
                 members,replaced,image_sizes=[],set(),{}
             else:
+                wrapped_level=level if (engine=='MV' and delta_mode==3 and managed
+                                        and any(p.suffix.lower()=='.rpgmvp' for p in paths)) else None
+                if wrapped_level is not None:
+                    print('MV · 容器图片尝试无损兼容差分，普通 PNG 使用图集',flush=True)
                 members, replaced, image_sizes = pipeline.run(
                     paths, pool, workers, level, duplicates,
-                    RPGImages(root, web, stage, atlas_fmt, webp_method, webp_quality),
+                    RPGImages(root, web, stage, atlas_fmt, webp_method, webp_quality, wrapped_level),
                     start_copy, defer_copy=convert_images, strategy=delta_mode)
+            compact=False
             converted=0;saved=0;webp_names=[];png_names=[];png_saved=0
             if convert_images:
                 imagekey=image_key(web)
+                compare=bool(lossy and members)
                 bases={web/m['base'] for m in members}
+                # Stage only competing payloads outside their final paths. Encode each
+                # independent image once, including references that might be released.
+                choices={}; alternate={}
+                if compare:
+                    cache=stage/('.choices-'+uuid.uuid4().hex);cache.mkdir()
+                    for i,m in enumerate(members):
+                        p=web/m['name'];choices[p]=cache/str(i)
+                        (output/m['name']).rename(choices[p])
+                    replaced.clear();bases.clear()
                 pending=[p for p in paths if p not in replaced and p not in bases and not (delta_mode==3 and _spine_texture(p,web)) and _webp_eligible(p,web,lossy)]
                 for p in bases:start_copy(p)
                 groups=_webp_groups(pending,duplicates)
                 largest=max((image_sizes.get(p,64<<20) for p in pending),default=0)
                 parallel=_webp_workers(workers,largest,_available_memory())
                 mode='有损' if lossy else '无损'
-                print(f'图片 {mode} · 级别 {webp_method} · 质量 {webp_quality} · {parallel} 线程 · 保护 {len(bases)} 张基准图',flush=True)
+                if fmt=='png' and managed:
+                    print(f'PNG 无损 · 级别 9 · {parallel} 线程 · 保护 {len(bases)} 张基准图',flush=True)
+                else:
+                    print(f'图片 {mode} · 级别 {webp_method} · 质量 {webp_quality} · {parallel} 线程 · 保护 {len(bases)} 张基准图',flush=True)
                 def convert(group):
                     p=group[0]
                     if managed:
-                        data,kind=independent_bytes(p,web,imagekey,fmt,webp_method,webp_quality)
+                        data,kind=independent_bytes(p,web,imagekey,fmt,webp_method,webp_quality,compensate)
                     else:
                         kind='webp'
                         data=webp_bytes(p,web,imagekey,webp==2,webp_method,webp_quality)
@@ -700,19 +808,31 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
                     checked=0
                     for group,gain in _webp_jobs(encoders,convert,groups,parallel):
                         if gain is None:
-                            for path in group:start_copy(path)
+                            if not compare:
+                                for path in group:start_copy(path)
                         else:
-                            kind,amount=gain
-                            replaced.update(group)
-                            names=[p.relative_to(web).as_posix() for p in group]
-                            if kind=='png':
-                                png_names.extend(names);png_saved+=amount*len(group)
-                            else:
-                                webp_names.extend(names);converted+=len(group);saved+=amount*len(group)
+                            for path in group:alternate[path]=gain
                         checked+=len(group)
                         if checked%100<len(group):print('图片检查',checked,'/',len(pending),flush=True)
+                if compare:
+                    members,compact=_select_images(root,web,mv16,members,choices,alternate,
+                                                  webp_method,webp_quality,cache)
+                    for m in members:
+                        p=web/m['name'];ref=web/m['base']
+                        if alternate.pop(ref,None):(output/m['base']).unlink()
+                        alternate.pop(p,None);choices[p].replace(output/m['name']);replaced.add(p)
+                    shutil.rmtree(cache)
+                for path,(kind,amount) in alternate.items():
+                    replaced.add(path);name=path.relative_to(web).as_posix()
+                    if kind=='png':png_names.append(name);png_saved+=amount
+                    else:webp_names.append(name);converted+=1;saved+=amount
                 webp_names.sort();png_names.sort()
                 print('独立图片 %s · WebP %d 张 · PNG %d 张 · 减少 %.2f MiB'%(mode,converted,len(png_names),(saved+png_saved)/1048576),flush=True)
+            if not standalone:
+                exact=sum('exactFile' in m for m in members)
+                atlases=sum('atlas' in m for m in members)
+                print('DiffCut · 兼容差分 %d 张 · 重复复用 %d 张 · 图集 %d 张'%
+                      (len(members)-exact-atlases,exact,atlases),flush=True)
             tracks=audio_saved=0
             if audio in OPUS_RATES and not opus_runtime(root,key):
                 print('未验证此运行库的 Opus 播放能力，保留原音频。',flush=True)
@@ -755,6 +875,9 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
         if members:
             guarded=engine=='MV' and guard_empty_slot(output)
             target=output/'js';_embed_loader(target,requires_webp)
+            if compact:
+                (target/'cgt-png'/PNG_IA32).unlink(missing_ok=True)
+                if not requires_webp:(target/PNG_ADDON).unlink(missing_ok=True)
             index=dict(version=2,files=members)
             count=sum('atlas' in m for m in members)
             if count:
@@ -763,7 +886,7 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
             if guarded:index['slot_guard']=hashlib.sha256((output/'js/plugins/BB_CustomSaveWindow.js').read_bytes()).hexdigest()
             (target/'cgt-index.json').write_text(json.dumps(index,ensure_ascii=False,separators=(',',':')),encoding='utf8')
             scripts.append(DELTA_TAG)
-        elif (engine=='MV' and converted and re.search(rb'RPGMAKER_VERSION\s*=\s*["\x27]1\.6\.',(js/'rpg_core.js').read_bytes())):
+        elif mv16 and converted:
             shutil.copyfile(HERE/'delta-bridge.js',output/'js'/'cgt-delta.js')
             scripts.append(DELTA_TAG)
         # Attach only to opted-in copies, including shared-only games with no deltas.
@@ -1221,9 +1344,15 @@ def export_game(root,engine,dest,mode,entry,include_saves=False,library=None,mto
     if mode=='copy' and (not nw.valid_exe(entry) or not (root/entry).is_file()):raise ValueError('无效的游戏主程序')
     with tempfile.TemporaryDirectory(prefix='.diffcut-export-',dir=dest.parent) as temp:
         stage=Path(temp)/'game';stage.mkdir();files=[]
+        pooled=engine=='Godot' and os.path.lexists(root/'.diffcut-godot-runtime')
+        if pooled:
+            import godot_shared as shared
+            shared.materialize(root,stage)
+            transient={n.lower() for n in (*shared.FILES,shared.MARKER)}
         def collect(folder):
             for p in folder.iterdir():
                 rel=p.relative_to(root);parts=tuple(x.lower() for x in rel.parts)
+                if pooled and len(parts)==1 and parts[0] in transient:continue
                 if parts[0] in ('.delta-user','.rvf-user','.diffcut-translation-backup'):continue
                 if rpg and not include_saves and (parts[:1]==('save',) or parts[:2]==('www','save')):continue
                 if nw.regular(p):files.append(p)
@@ -1235,6 +1364,11 @@ def export_game(root,engine,dest,mode,entry,include_saves=False,library=None,mto
             if target.stat().st_size!=p.stat().st_size:raise ValueError('复制不完整：'+p.name)
         print('导出游戏 · 复制 %d 个文件'%len(files),flush=True)
         with ThreadPoolExecutor(4) as pool:list(pool.map(copy,files))
+        if pooled and (stage/'.diffcut-godot.json').is_file():
+            receipt=stage/'.diffcut-godot.json';info=_metadata(receipt)
+            info.pop('runtime_shared_bytes',None)
+            info['runtime_bytes']=sum((stage/n).stat().st_size for n in shared.FILES)
+            receipt.write_text(json.dumps(info,ensure_ascii=False),encoding='utf8')
         if rgss and mode=='full':
             import rgss as legacy
             legacy.expand(stage,[])
@@ -1253,7 +1387,8 @@ if __name__=='__main__':
         args=json.loads(sys.stdin.readline().lstrip('\ufeff'))
         operation=args.pop('action','build')
         if operation=='build':
-            enabled=args.pop('rgssDelta',False)
+            legacy=args.pop('rgssDelta',False)
+            enabled=args.get('diffcut',legacy)
             if args.get('engine') in ('XP','VX Ace') and enabled is not True:
                 print(json.dumps(dict(ok=True,skipped=True)))
                 sys.exit(0)

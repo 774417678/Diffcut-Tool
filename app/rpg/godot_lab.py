@@ -1653,7 +1653,7 @@ def _compact_blocks(pack, target):
     return _rewrite_blocks(pack, target, deduplicate=True)
 
 
-def compact(pack, dest, workers, webp, method, quality, cache, progress, deduplicate=True):
+def compact(pack, dest, workers, webp, method, quality, cache, progress, deduplicate=True, delta_bases=()):
     if pack.info.get('aliases'):
         raise ValueError('已共享数据的 PCK 可读取和导出，重新裁剪请使用原包')
     if pack.info.get('embedded'):
@@ -1690,7 +1690,7 @@ def compact(pack, dest, workers, webp, method, quality, cache, progress, dedupli
                     else:
                         src.seek(e.offset+64)
                         marker = exact(src, 8)
-                    if marker == b'WEBPVP8L':
+                    if marker == b'WEBPVP8L' and e.name not in delta_bases:
                         names.append(e.name)
     with tempfile.TemporaryDirectory(dir=target.parent, prefix='.dt-compact-') as temp:
         work = Path(temp)
@@ -1812,10 +1812,22 @@ def compact_media(pack, dest, workers, webp, method, webp_quality, cache, progre
                 _rewrite_blocks(pack,native_path,replacements=native_files)
                 current=pack.reopen(native_path)
                 current.process(current.entries,workers=workers)
+        delta_bases=set()
         if enhanced:
             from godot_plus import prepare_media
+            if texture_delta and deduplicate and not capable:
+                notes.append('缺少同名 EXE 或扩展 ABI 不兼容，保留原贴图并继续 PCK 去重')
+            try_delta=texture_delta and deduplicate and capable
+            runtime_cost=0
+            if try_delta and not (av1 or voices):
+                from godot_av1 import expected
+                runtime_cost=4096+sum((lib/k).stat().st_size for k in expected
+                                     if k=='dct.gdextension' or not (target.parent/k).exists())
             extra,details=prepare_media(pack,work,workers,lossy_ctex,opus_rate if mp3_opus and audio else 0,
-                                        texture_delta and deduplicate,tick)
+                                        try_delta,tick,runtime_cost)
+            # Only references of the winning groups are protected in the next pass.
+            delta_bases=set(details.pop('delta_bases',()))
+            details.pop('delta_names',None)
             stats.update(details)
             need_runtime=bool(details['mp3'] or details['image_delta'])
             if extra and not (av1 or voices or need_runtime):
@@ -1867,7 +1879,7 @@ def compact_media(pack, dest, workers, webp, method, webp_quality, cache, progre
             if info['count']:current=pack.reopen(path)
         if stats['skipped']:
             notes.append('跳过 %d 段视频，首项原因是%s'%(len(stats['skipped']),next(iter(stats['skipped'].values()))))
-        report=compact(current,work/'result.pck',workers,webp,method,webp_quality,cache,progress,deduplicate)
+        report=compact(current,work/'result.pck',workers,webp,method,webp_quality,cache,progress,deduplicate,delta_bases)
         with pack.path.open('rb') as src:pack.check(src)
         before=pack.info['bytes']
         report.update(before=before,saved=before-report['after'],media_saved=before-current.info['bytes'],

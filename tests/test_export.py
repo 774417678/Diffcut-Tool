@@ -54,6 +54,9 @@ class ExportTests(unittest.TestCase):
         for name in nw.REQUIRED-{'nw.exe'}:(self.src/name).write_bytes(name.encode())
         (self.src/'lastLoadedTrsFile').write_text('translation')
         Image.new('RGBA',(192,192),(1,2,3,210)).save(self.pic/'c.png',compress_level=0)
+        # Protected folder: a real mixed export must keep these two images exact.
+        protected=self.web/'img/system';protected.mkdir()
+        for p in self.pic.glob('*.rpgmvp'):p.rename(protected/p.name)
         result=d.build(self.src,'MV',self.cut,shared=True,exe='Game.exe',webp=2,webp_quality=85)
         self.assertEqual((result['deltas'],result['webp']),(1,1))
         self.assertIn(d.REPO,(self.cut/d.HELP_FILE).read_text('utf-8-sig'))
@@ -73,7 +76,7 @@ class ExportTests(unittest.TestCase):
         self.assertTrue((kept/'www/js/cgt-index.json').is_file());self.assertFalse(list((full/'www/js').glob('cgt-*')))
         self.assertEqual((full/'www/index.html').read_bytes(),(self.web/'index.html').read_bytes())
         self.assertEqual((full/self.plugin.relative_to(self.src)).read_bytes(),self.plugin.read_bytes())
-        for p in self.pic.glob('*.rpgmvp'):
+        for p in protected.glob('*.rpgmvp'):
             self.assertEqual(d.rgba(p).tobytes(),d.rgba(full/p.relative_to(self.src)).tobytes())
         with Image.open(full/'www/img/pictures/c.png') as im,Image.open(kept/'www/img/pictures/c.png') as packed:
             self.assertEqual((im.format,packed.format),('PNG','WEBP'))

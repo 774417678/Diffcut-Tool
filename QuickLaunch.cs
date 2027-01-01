@@ -45,7 +45,7 @@ public partial class Library {
         }
         var settings=(game.UsesDeltaLoader || game.UsesWebPCompensation)?StoragePaths.Load():new StoragePaths();
         using(var child=game.Launch(key,settings.deltaWorkers,settings.deltaDirect,settings.webpCompensation,settings.deltaReuse)) {
-            if(game.kind=="RVF" || game.kind=="Unity Delta") { child.WaitForExit(); return child.ExitCode; }
+            if(game.SharedGodot || game.kind=="RVF" || game.kind=="Unity Delta") { child.WaitForExit(); return child.ExitCode; }
         }
         return 0;
     }

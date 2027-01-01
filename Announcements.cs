@@ -71,10 +71,11 @@ internal sealed class AnnouncementFeed {
         } catch(Exception) {}
         return null;
     }
-    internal void Save(string path) {
+    internal void Save(string path) { SaveText(path,Json); }
+    internal static void SaveText(string path,string text) {
         string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try {
-            File.WriteAllText(temp,Json);
+            File.WriteAllText(temp,text);
             if(File.Exists(path))File.Replace(temp,path,null);
             else File.Move(temp,path);
         } finally {if(File.Exists(temp))File.Delete(temp);}
@@ -101,30 +102,123 @@ public partial class Library {
         newsText.Text=feed==null?(fetching?"正在加载…":"暂无可用公告，请稍后刷新。"):
             count==0?"当前版本暂无公告。":String.Join("\r\n\r\n",feed.Items);
     }
-    async void RefreshAnnouncements() {
-        if(fetching)return;
+    async void RefreshAnnouncements() { await FetchAnnouncementsAsync(); }
+    async Task<AnnouncementFeed> FetchAnnouncementsAsync(HttpMessageHandler handler=null) {
+        if(fetching)return null;
         fetching=true;
         var token=update.Token;
         DisplayNews();
         try {
-            var fresh=await Task.Run(()=>AnnouncementFeed.Fetch(token));
-            if(token.IsCancellationRequested || IsDisposed)return;
+            var fresh=await Task.Run(()=>AnnouncementFeed.Fetch(token,handler));
+            if(token.IsCancellationRequested || IsDisposed || Disposing)return null;
             if(fresh==null) {
                 newsState=feed==null?"仓库尚未发布公告":"仓库未提供公告，显示上次获取的内容";
-                return;
+                return null;
             }
             feed=fresh;
             newsState="已从 GitHub 更新";
             try {fresh.Save(AnnouncementPath);}
             catch(IOException) {newsState+="，无法保存缓存";}
             catch(UnauthorizedAccessException) {newsState+="，无法保存缓存";}
+            return fresh;
         } catch(Exception) {
             newsState=feed==null?"未能获取 GitHub 公告":"刷新失败，显示上次获取的公告";
+            return null;
         } finally {
             fetching=false;
             if(!token.IsCancellationRequested && !IsDisposed)DisplayNews();
         }
     }
+    // The feed is newest-first and has no IDs. Keep notification history separate
+    // from the refreshable/offline cache, including across launcher upgrades.
+    static string NoticePath { get { return Path.Combine(Base,"diffcut-notices.txt"); } }
+    static string NoticeKey(string text) {
+        using(var hash=System.Security.Cryptography.SHA256.Create())
+            return "news:"+Convert.ToBase64String(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(text)));
+    }
+    static HashSet<string> ReadNotices() {
+        var file=new FileInfo(NoticePath);
+        if(file.Exists && file.Length<=1024*1024 && (file.Attributes&FileAttributes.ReparsePoint)==0)
+            return new HashSet<string>(File.ReadAllLines(file.FullName).Where(k=>k.StartsWith("version:") || (k.StartsWith("news:") && k.Length==49)));
+        return new HashSet<string>();
+    }
+    Version pendingRelease;
+    AnnouncementFeed pendingNews;
+    async Task CheckStartupAsync(HttpMessageHandler versions=null,HttpMessageHandler news=null) {
+        if(!storage.updates)return;
+        var token=update.Token;
+        var releases=Task.Run(()=>UpdateCheck.LatestAsync(token,versions));
+        var fresh=await FetchAnnouncementsAsync(news);
+        var latest=await releases;
+        if(token.IsCancellationRequested || IsDisposed || Disposing || !storage.updates)return;
+        if(latest==null)Append("启动检查：未能获取版本信息，可稍后重试。");
+        else if(latest<=UpdateCheck.Current)Append("启动检查：未发现更高稳定版，当前 v"+UpdateCheck.Display);
+        else {
+            pendingRelease=latest;
+            ButtonAt("新版 " + latest,222,19,89,()=>Upgrade(latest),"active").Name="NewRelease";
+        }
+        pendingNews=fresh;
+        OfferStartupNotice();
+    }
+    void OfferStartupNotice() {
+        if(pendingRelease==null && pendingNews==null)return;
+        if(!storage.updates){pendingRelease=null;pendingNews=null;return;}
+        if(busy || updating || launching!=0 || !Visible || !Enabled || WindowState==FormWindowState.Minimized || Form.ActiveForm!=this)return;
+        var target=pendingRelease;
+        var current=pendingNews==null?null:feed;
+        pendingRelease=null;pendingNews=null;
+        HashSet<string> known;
+        try {known=ReadNotices();}
+        catch(IOException){known=new HashSet<string>();}
+        catch(UnauthorizedAccessException){known=new HashSet<string>();}
+        if(target!=null && !known.Add("version:"+target))target=null;
+        var items=new List<string>();
+        if(current!=null) {
+            // First run baselines older entries without replaying the archive.
+            bool first=!known.Any(k=>k.StartsWith("news:"));
+            foreach(string text in current.Items)
+                if(known.Add(NoticeKey(text)) && (!first || items.Count==0))items.Add(text);
+        }
+        if(target==null && items.Count==0)return;
+        using(var dialog=StartupDialog(target,items)) {
+            dialog.Shown+=(s,e)=>{
+                try {AnnouncementFeed.SaveText(NoticePath,String.Join("\n",known));}
+                catch(IOException){Append("无法保存提醒记录，下次启动可能再次提醒。");}
+                catch(UnauthorizedAccessException){Append("无法保存提醒记录，请检查启动器目录写入权限。");}
+            };
+            if(dialog.ShowDialog(this)==DialogResult.OK && target!=null && !IsDisposed)Upgrade(target);
+        }
+    }
+    Form StartupDialog(Version target,List<string> items) {
+        bool release=target!=null,news=items.Count>0;
+        var colors=ink;
+        int bottom=news?326:132;
+        var d=new Form {Name="StartupNotice",Text="Diffcut Tool",Icon=Icon,Font=Font,AutoScaleMode=AutoScaleMode.None,
+            ClientSize=new Size(540,bottom+56),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,
+            ShowInTaskbar=false,MinimizeBox=false,MaximizeBox=false};
+        string caption=release?(news?"发现新版和新公告":"发现新版本"):"新公告";
+        d.Controls.Add(new Label {Text=caption,Font=heading,Bounds=new Rectangle(55,14,246,32),TextAlign=ContentAlignment.MiddleLeft});
+        d.Controls.Add(new Label {Text="当前版本  v"+UpdateCheck.Display,Tag="dim",Bounds=new Rectangle(296,14,224,32),TextAlign=ContentAlignment.MiddleRight});
+        d.Paint+=(s,e)=>{
+            var g=e.Graphics;g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            Ink.Fill(g,colors.Tint,new Rectangle(20,14,32,32),10);
+            Ink.Glyph(g,"bell",36,30,colors.Violet);
+            if(release){
+                Ink.Fill(g,colors.Tint,new Rectangle(20,58,500,58),12);
+                Ink.Write(g,"可更新至 v"+target,heading,new Rectangle(36,58,260,58),colors.Violet);
+                Ink.Write(g,"安装前会再次确认",small,new Rectangle(394,58,124,58),colors.Muted);
+            }
+            if(news)Ink.Fill(g,colors.Paper,new Rectangle(20,release?128:58,500,release?182:252),12,colors.Line);
+        };
+        if(news)d.Controls.Add(new TextBox {Name="NewAnnouncements",Multiline=true,ReadOnly=true,TabStop=false,BorderStyle=BorderStyle.None,
+            ScrollBars=ScrollBars.Vertical,Bounds=new Rectangle(36,release?144:74,468,release?150:220),MaxLength=0,Text=String.Join("\r\n\r\n",items)});
+        var close=new TileButton(release?"稍后再说":"知道了",release?"normal":"primary",null,()=>d.DialogResult=DialogResult.Cancel){Bounds=new Rectangle(release?286:410,bottom,110,38)};
+        d.Controls.Add(close);d.CancelButton=close;
+        if(release)d.Controls.Add(new TileButton("查看更新","primary","right",()=>d.DialogResult=DialogResult.OK){Name="ViewUpdate",Bounds=new Rectangle(406,bottom,114,38)});
+        d.Shown+=(s,e)=>{colors.Apply(d);close.Focus();};
+        colors.Apply(d);return d;
+    }
+
     void OpenAnnouncements() {
         using(var dialog=new Form {Text="公告栏",ClientSize=new Size(540,372),Font=Font,AutoScaleMode=AutoScaleMode.None,
                 StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false}) {

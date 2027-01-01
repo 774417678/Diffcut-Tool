@@ -10,7 +10,7 @@ def run(args,inp=None):
     return sp.run(args,input=inp,capture_output=True,check=True,timeout=100,creationflags=sp.CREATE_NO_WINDOW).stdout
 def pix(b):return Image.open(io.BytesIO(b[56:])).convert('RGBA')
 
-def prepare_media(pack,work,workers,quality,rate,diff,tick):
+def prepare_media(pack,work,workers,quality,rate,diff,tick,runtime_cost=0):
     if type(quality)!=int or not 0<=quality<=100 or type(diff)!=bool or type(rate)!=int or (rate and not 24<=rate<=128):
         raise ValueError('Godot 有损参数超出范围')
     if not __debug__:raise ValueError('必须开启媒体校验')
@@ -81,7 +81,7 @@ def prepare_media(pack,work,workers,quality,rate,diff,tick):
                 tick('MP3 → Opus')(j,len(paths))
     if not quality and not diff:return changes,info
     paths=choose('.ctex',64<<20)
-    pairs={};keep=set()
+    pairs={};bases=set();delta_names=[]
     def prepare(i):
         f=paths[i];b=read(f)
         if b[:4]!=b'GST2' or b[64:68]!=b'WEBP' or b[68:72] not in (b'VP8 ',b'VP8X',b'VP8L'):return None
@@ -108,10 +108,11 @@ def prepare_media(pack,work,workers,quality,rate,diff,tick):
             patch=pixels.encode(base,a,*im.size,level=5,max_size=lim,strategy=1)
             if patch and len(patch)<=lim:
                 if bytes(codec.decode(base,patch,*im.size,restore=pixels.restore))!=a:continue
-                new=b'DCD1'+struct.pack('<H',len(bname))+bname+patch
-                item.update(mode='delta',base=rows[j]['name'],out_rgba=t['rgba'])
-                break
-        if new is None and quality and t['fmt'] in ('VP8','VP8X') and len(x)>4096 and i not in keep and struct.unpack_from('<I',x,48)[0] in (4,5):
+                candidate=b'DCD1'+struct.pack('<H',len(bname))+bname+patch
+                if new is None or len(candidate)<len(new):
+                    new=candidate;item.update(mode='delta',base=rows[j]['name'],out_rgba=t['rgba'])
+                if not quality:break
+        if quality and t['fmt'] in ('VP8','VP8X') and len(x)>4096 and struct.unpack_from('<I',x,48)[0] in (4,5):
             buf=io.BytesIO();im.save(buf,format='WEBP',quality=quality,method=4,exact=True)
             stream=buf.getvalue()
             if len(stream)+56<len(x)*.9:
@@ -123,9 +124,13 @@ def prepare_media(pack,work,workers,quality,rate,diff,tick):
                     psnr=10*math.log10(65025/max(.00001,mse))
                     item['psnr']=psnr
                     if psnr>=36:
-                        new=enc;item.update(mode='webp',out_rgba=hashlib.sha256(out.tobytes()).hexdigest())
+                        web=dict(t,mode='webp',out_rgba=hashlib.sha256(out.tobytes()).hexdigest(),
+                                 after=len(enc),file=f.name,use=True,psnr=psnr)
+                        f.write_bytes(enc)
+                        if new is None or len(enc)<=len(new):return web
+                        item['independent']=web
         if new:
-            f.write_bytes(new)
+            f=f.with_suffix('.dcd');f.write_bytes(new)
             item.update(after=len(new),file=f.name,use=True,outsha=hashlib.sha256(new).hexdigest())
 
         return item
@@ -138,17 +143,43 @@ def prepare_media(pack,work,workers,quality,rate,diff,tick):
         idx=pixels.CandidateIndex(12)
         for i,t in enumerate(rows):
             if not t:continue
-            hits=[j for j in idx.query(t,4) if rows[j]['sha']!=t['sha'] and rows[j]['fmt']!='VP8L'] if diff else []
+            hits=[j for j in idx.query(t,4) if rows[j]['sha']!=t['sha']] if diff else []
             pairs[i]=hits
-            if hits:keep.update(hits)
-            elif diff:idx.add(i,t)
+            if not hits and diff:
+                # Match native/godot/assets.hpp: only a directly readable CTEX
+                # below .godot/imported can ever serve as a DCD1 base.
+                name=t['name']
+                if (name.startswith('.godot/imported/') and name.endswith('.ctex')
+                        and not any(c in name for c in ('..',':',chr(92)))
+                        and len(name.encode('utf8'))<=1024):
+                    idx.add(i,t)
+        options={};groups={}
         for j,item in enumerate(pool.map(encode,pairs),1):
-            if item['use']:
-                changes[item['name']]=d/item['file']
-                delta=item['mode']=='delta'
-                info['image_delta' if delta else 'lossy_ctex']+=1
-                info['delta_saved' if delta else 'lossy_saved']+=item['before']-item['after']
+            options[item['name']]=item
+            if item.get('mode')=='delta':groups.setdefault(item['base'],[]).append(item)
             tick('CTEX 差分与有损候选')(j,len(pairs))
+        # Each referenced base must retain its original RGBA. Release it if the
+        # group saves less than independently encoding that base and its targets.
+        net={}
+        for name,targets in groups.items():
+            ref=options[name]
+            penalty=ref['before']-ref.get('after',ref['before'])
+            saving=sum(t.get('independent',{}).get('after',t['before'])-t['after'] for t in targets)
+            net[name]=saving-penalty
+        payable=info['mp3'] or sum(max(0,v) for v in net.values())>runtime_cost
+        for name,targets in groups.items():
+            if payable and net[name]>0:
+                bases.add(name);options.pop(name)
+            else:
+                for t in targets:options[t['name']]=t.get('independent',dict(use=False))
+        for item in options.values():
+            if not item['use']:continue
+            changes[item['name']]=d/item['file']
+            delta=item['mode']=='delta'
+            if delta:delta_names.append(item['name'])
+            info['image_delta' if delta else 'lossy_ctex']+=1
+            info['delta_saved' if delta else 'lossy_saved']+=item['before']-item['after']
+    info.update(delta_bases=sorted(bases),delta_names=delta_names)
     return changes,info
 
 def dco(data,n,ch):
