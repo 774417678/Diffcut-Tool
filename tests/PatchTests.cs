@@ -33,9 +33,20 @@ class PatchTests : HttpMessageHandler {
             throw new Exception("Full release recovery selection");
         var handler=new PatchTests();
         using(var client=new HttpClient(handler)) {
-            if(patch.Download(client,CancellationToken.None).GetAwaiter().GetResult().Length!=3)throw new Exception();
-            handler.payload="abd";
-            try{patch.Download(client,CancellationToken.None).GetAwaiter().GetResult();throw new Exception("digest");} catch(InvalidDataException){}
+            var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).FullName;
+            var file=Path.Combine(dir,".dt-"+Guid.NewGuid().ToString("N")+".zip");
+            try {
+                patch.Download(client,file,CancellationToken.None).GetAwaiter().GetResult();
+                if(File.ReadAllText(file)!="abc" || patch.Cached(dir,CancellationToken.None)!=file)throw new Exception("cache");
+                File.WriteAllText(file,"bad");
+                if(patch.Cached(dir,CancellationToken.None)!=null)throw new Exception("bad cache");
+                File.Delete(file);
+                foreach(var invalid in new[]{"abd","ab","abcd"}) {
+                    handler.payload=invalid;
+                    try{patch.Download(client,file,CancellationToken.None).GetAwaiter().GetResult();throw new Exception("digest");}catch(InvalidDataException){}
+                    if(File.Exists(file))throw new Exception("partial file");
+                }
+            }finally{if(File.Exists(file))File.Delete(file);Directory.Delete(dir);}
         }
     }
 }

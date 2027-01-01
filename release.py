@@ -24,7 +24,7 @@ for leaf, digest in expected.items():
 version = re.search(r'AssemblyVersion\("(\d+\.\d+\.\d+)\.\d+"\)', (project / 'Program.cs').read_text('utf8'))[1]
 info = re.search(r'AssemblyInformationalVersion\("([0-9.]+(?:demo)?)"\)', (project / 'Program.cs').read_text('utf8'))
 display = info[1] if info else version
-if display not in (version, version+'demo'):
+if display not in (version, version+'demo', version[:-2] if version.endswith('.0') else ''):
     raise ValueError("Windows version mismatch")
 archive = project / f'Diffcut-Tool-v{version}-Windows-x64.zip'
 subprocess.run([sys.executable, project / 'build.py'], check=True)
@@ -100,7 +100,7 @@ with zipfile.ZipFile(archive) as bundle:
     full_inventory(bundle)
     if archive.stat().st_size > 256 * 1024 * 1024:
         raise ValueError("Legacy updater size limit exceeded")
-    if any(prefix + member not in bundle.namelist() for member in ('rpg/cgt-png/cgt-png-native.node', 'rpg/libwebpdecoder.dll', 'rpg/dct-godot/dctgodot.dll', 'rpg/dct-godot/dav1d.dll', 'rpg/dct-godot/deflate.dll', 'rpg/dct-godot/dct.gdextension', 'rpg/dct-godot/THIRD-PARTY.txt')) or bundle.testzip() or any(Path(n).name.lower() in {'nw.exe', 'nw.dll', 'node.dll', '.diffcut-nw.json', 'diffcut-paths.json'} for n in bundle.namelist()):
+    if any(prefix + member not in bundle.namelist() for member in ('rpg/cgt-png/cgt-png-native.node', 'rpg/cgt-png/cgt-png-ia32.node', 'rpg/libwebpdecoder.dll', 'rpg/dct-godot/dctgodot.dll', 'rpg/dct-godot/dav1d.dll', 'rpg/dct-godot/deflate.dll', 'rpg/dct-godot/dct.gdextension', 'rpg/dct-godot/THIRD-PARTY.txt')) or bundle.testzip() or any(Path(n).name.lower() in {'nw.exe', 'nw.dll', 'node.dll', '.diffcut-nw.json', 'diffcut-paths.json'} for n in bundle.namelist()):
         raise ValueError('Invalid or non-portable release archive')
     sha = hashlib.sha256(archive.read_bytes()).hexdigest()
     with archive.with_suffix('.zip.sha256').open('x', encoding='ascii', newline='\n') as checksum:

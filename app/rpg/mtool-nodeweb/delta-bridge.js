@@ -4,7 +4,8 @@
 var fs = require('fs'), path = require('path'), zlib = require('zlib');
 var crypto = require('crypto'), B = require('buffer').Buffer;
 var header = B.from('5250474d560000000003010000000000', 'hex');
-var MAX = 64 * 1024 * 1024;
+var MAX = 64 * 1024 * 1024; // Single-image and worker limits are independent of the LRU.
+var CACHE_LIMIT = 256 * 1024 * 1024;
 // Never feed a reconstructed file back into the delta decoder, even after a page reload.
 var rawKey=Symbol.for('cgt.rawFiles.v2');
 // Android MTool exposes a NodeWeb fs proxy, not a mutable Node fs object.
@@ -108,7 +109,7 @@ function nativeCodec(root){
     var home=process.env.DCTOOL_PNG_HOME;
     root=home && path.isAbsolute(home)?home:root;
     for(var dir of [root,path.join(root,'cgt-png')]){
-        try {var addon=require(path.join(dir,'cgt-png-native.node'));if(typeof addon.decode==='function' && typeof addon.encode==='function')return addon;}catch(e){}
+        try {var addon=require(path.join(dir,process.arch==='ia32'?'cgt-png-ia32.node':'cgt-png-native.node'));if(typeof addon.decode==='function' && typeof addon.encode==='function')return addon;}catch(e){}
     }
     return null;
 }
@@ -405,17 +406,17 @@ function workerPool(file,options,stats,workers){
 function launchOptions(web) {
     var env=process.env, workers=env.DCTOOL_DELTA_WORKERS;
     var defaults={workers:/^[0-4]$/.test(workers || '')?Number(workers):2,
-        direct:env.DCTOOL_DELTA_DIRECT==='1',compensate:env.DCTOOL_WEBP_COMPENSATION==='1'};
+        reuse:env.DCTOOL_DELTA_REUSE!=='0',direct:env.DCTOOL_DELTA_DIRECT==='1',compensate:env.DCTOOL_WEBP_COMPENSATION==='1'};
     if(workers!==undefined || env.DIFFCUT_RPG_HOME || env.DIFFCUT_NW_ROOT ||
-       env.DCTOOL_DELTA_DIRECT!==undefined || env.DCTOOL_WEBP_COMPENSATION!==undefined)return defaults;
+       env.DCTOOL_DELTA_REUSE!==undefined || env.DCTOOL_DELTA_DIRECT!==undefined || env.DCTOOL_WEBP_COMPENSATION!==undefined)return defaults;
     var file=path.join(web,'js/cgt-mtool-host.json');
     if(!fs.existsSync(file))return defaults;
     check(fs.statSync(file).size<=512,'invalid MTool profile');
     var cfg=json(file);
     check(cfg && cfg.schema===1 && cfg.tool==='Diffcut Tool' && typeof cfg.direct==='boolean' &&
-        typeof cfg.compensate==='boolean' && Number.isInteger(cfg.workers) && cfg.workers>=0 && cfg.workers<=4,
+        (cfg.reuse===undefined || typeof cfg.reuse==='boolean') && typeof cfg.compensate==='boolean' && Number.isInteger(cfg.workers) && cfg.workers>=0 && cfg.workers<=4,
         'invalid MTool options');
-    return {direct:cfg.direct,workers:cfg.workers,compensate:cfg.compensate,mtool:true};
+    return {reuse:cfg.reuse!==false,direct:cfg.direct,workers:cfg.workers,compensate:cfg.compensate,mtool:true};
 }
 // NodeWeb: no Node RPC inside the pixel loop. One Web Worker owns its LRU;
 // only compressed files enter it, and a validated transferable buffer comes out.
@@ -585,7 +586,7 @@ function create(web, pngRoot, workerFile, opts) {
     var PNG=require(pngFile).PNG, codec=mobileRoot?null:nativeCodec(pngRoot);
     var index=json(path.join(web,'js/cgt-index.json')), entries=new Map(), key;
     var hits=Object.create(null), errors=[], cache=new Map(), pending=new Map(), used=0;
-    var stats={decoded:0,baseReads:0,cacheHits:0,bytes:0,workers:0,peakWorkers:0,workerFallbacks:0,nativeDecode:0,nativeEncode:0,nativeFallback:0};
+    var stats={cacheLimit:CACHE_LIMIT,decoded:0,baseReads:0,cacheHits:0,bytes:0,workers:0,peakWorkers:0,workerFallbacks:0,nativeDecode:0,nativeEncode:0,nativeFallback:0};
     if(process.env.DCTOOL_DELTA_PROFILE==='1')stats.stageMs={};
     var mark=timer(stats.stageMs), pool;
     function validate(name) {
@@ -609,8 +610,8 @@ function create(web, pngRoot, workerFile, opts) {
     }
     function remember(id,b) {
         if(cache.has(id)){used-=cache.get(id).length;cache.delete(id);}
-        if(b.length<=MAX){
-            while(used+b.length>MAX && cache.size){var k=cache.keys().next().value;used-=cache.get(k).length;cache.delete(k);}
+        if(b.length<=CACHE_LIMIT){
+            while(used+b.length>CACHE_LIMIT && cache.size){var k=cache.keys().next().value;used-=cache.get(k).length;cache.delete(k);}
             cache.set(id,b);used+=b.length;stats.bytes=used;
         }
     }
@@ -651,12 +652,25 @@ function create(web, pngRoot, workerFile, opts) {
             });
         });
     }
-    // Only entries whose original PNG files were byte-for-byte identical.
+    // Only whole-file calls may receive bytes with a wrapper. RGBA and bare PNG stay separate.
+    function reusable(r){return opts.reuse!==false && r && !r.atlas && r.exactFile;}
+    function readExact(r){
+        return schedule(function(){
+            return Promise.all([readFile(path.join(web,r.base)),readFile(path.join(web,r.name+deltaSuffix))])
+                .then(function(pair){return exactFile(r,pair[0],pair[1]);});
+        });
+    }
     function exactFile(r,b,d) {
-        check(!r.atlas && !r.prefix && d.length===108 && d[9]===2 &&
+        var at=r.prefix?32:16;
+        check(Array.isArray(r.exactFile) && r.exactFile.length===2 && d.length===108 &&
+            d.toString('latin1',0,8)==='CGTDELTA' && d[8]===1 && d[9]===2 && d.readUInt16LE(10)===32 &&
+            d.readUInt32LE(12)===r.width && d.readUInt32LE(16)===r.height && d.readUInt32LE(20)===r.width*r.height*4 &&
+            d.slice(24,44).equals(B.alloc(20)) && d.slice(44,76).equals(d.slice(76,108)) &&
+            (r.prefix ? b.slice(0,16).equals(header) && b.slice(0,32).toString('hex')===r.prefix :
+                b.slice(0,16).toString('hex')==='89504e470d0a1a0a0000000d49484452') &&
             hash(d,codec).toString('hex')===r.exactFile[1] &&
             hash(b,codec).toString('hex')===r.exactFile[0] &&
-            b.length>=33 && b.readUInt32BE(16)===r.width && b.readUInt32BE(20)===r.height,
+            b.length>=at+17 && b.readUInt32BE(at)===r.width && b.readUInt32BE(at+4)===r.height,
             'identical PNG mismatch');
         stats.exactFiles=(stats.exactFiles||0)+1;
         return b;
@@ -666,12 +680,7 @@ function create(web, pngRoot, workerFile, opts) {
         var r=entries.get(String(name).toLowerCase());
         if(!r)return Promise.reject(new Error('CGT: unindexed image '+name));
         function work(){
-            if(r.exactFile && !pixels){
-                return schedule(function(){
-                    return Promise.all([readFile(path.join(web,r.base)),readFile(path.join(web,r.name+deltaSuffix))])
-                        .then(function(pair){return exactFile(r,pair[0],pair[1]);});
-                });
-            }
+            if(!pixels && !r.prefix && reusable(r))return readExact(r);
             if(lane && lane.available() && !r.atlas && (pixels || window.CompressionStream)){
                 return lane.read(r,!pixels).then(function(data){stats.decoded++;return data;},function(e){
                     stats.mobileFallback=(stats.mobileFallback||0)+1;stats.mobileLastError=String(e.message).slice(0,100);
@@ -704,11 +713,18 @@ function create(web, pngRoot, workerFile, opts) {
         // Legacy v1.1.0 indexes have no wrapper field.
         return encrypted(name)?B.concat([header,crypt(B.from(b))]):b;
     }
-    function wire(name){return read(name).then(function(b){return wrap(name,b);});}
+    function wire(name){
+        var r=entries.get(name.toLowerCase());
+        if(!reusable(r) || !r.prefix)return read(name).then(function(b){return wrap(name,b);});
+        return memo('file:'+r.name,function(){return readExact(r);}).then(function(b){
+            hits[r.name]=(hits[r.name]||0)+1;return b;
+        });
+    }
     function wireSync(r){
-        var id='d:'+r.name,base=baseId(r),png=cache.get(id);
+        var whole=reusable(r) && r.prefix;
+        var id=(whole?'file:':'d:')+r.name,base=baseId(r),png=cache.get(id);
         if(png)stats.cacheHits++;
-        else if(r.exactFile){
+        else if(reusable(r)){
             png=exactFile(r,raw.sync.call(fs,path.join(web,r.base)),raw.sync.call(fs,path.join(web,r.name+deltaSuffix)));
             remember(id,png);
         } else {
@@ -721,7 +737,7 @@ function create(web, pngRoot, workerFile, opts) {
             png=renderLocal(r,pixels,delta);remember(id,png);
         }
         hits[r.name]=(hits[r.name]||0)+1;
-        return wrap(r.name,png);
+        return whole?png:wrap(r.name,png);
     }
     function readCanvas(win,r){
         return schedule(function(){
@@ -948,7 +964,10 @@ function installDirect(win,api,opts){
             if(previous){pending.delete(this);win.URL.revokeObjectURL(previous.url);}
             this._cgtPixelToken=null;
             var b=this,r=b._decodeAfterRequest && locate(url);
-            if(!r || r.container || (!direct && !r.atlas && !r.loose))return request.apply(b,arguments);
+            // A byte-identical source needs no RGBA reconstruction. MV will use
+            // the ordinary Image / whole-file route, including its own decoder.
+            if(!r || r.container || (opts.reuse!==false && r.exactFile && !r.atlas) ||
+                (!direct && !r.atlas && !r.loose))return request.apply(b,arguments);
             if(!r.atlas && !eligible(r)){count.profileFallback++;return request.apply(b,arguments);}
             // A reused Bitmap can already have a texture or writable surface; defer to MV.
             if(b.__canvas || b.__baseTexture || b._image)return request.apply(b,arguments);

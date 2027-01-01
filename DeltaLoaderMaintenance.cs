@@ -11,6 +11,7 @@ using System.Windows.Forms;
 internal static class DeltaLoaderMaintenance {
     // Published embedded loaders plus the Windows native PNG test package. Normalize CRLF/BOM only.
     static readonly HashSet<string> Older = new HashSet<string> {
+        "e38561f1b794e5218808420925553bd23a18091306aa50c9de7fa2b02329e2b8",
         "85f939e92bc2fe7bfa499c5e0078230240e124b1830ae1c24c13020f6aa6aa14",
         "50a59f2cab8d71aa083ff1cf41574704cc3637bc1b320b3f371de16f0ead588f",
         "f4a3f672bfb1ef6f5be8513be4283b4b72848131b7ad5a7c33cae5fbec2680e8",
@@ -26,7 +27,7 @@ internal static class DeltaLoaderMaintenance {
         "4f7b775206c5156d396819c5552df00cd53ebed74c4b86f5ab5691d2e903d992"
     };
     // The supported upgrade target ships alongside this launcher. Update together with the legacy list on the next loader release.
-    const string BundledId="e38561f1b794e5218808420925553bd23a18091306aa50c9de7fa2b02329e2b8";
+    const string BundledId="28dc8e9bda740e674ac68f7f1195fa44fbe1dd58856f822d9594b7ed279d4b29";
     const string Tag="<script src=\"js/cgt-delta.js\"></script>";
     internal sealed class Candidate {
         internal readonly Game Game;

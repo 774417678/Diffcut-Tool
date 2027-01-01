@@ -145,7 +145,8 @@ internal sealed partial class SettingsDialog {
         if(lan){line("仅对新接收的 MV / MZ 任务生效",256,ink.Violet);line("手机使用独立副本，不共享 NW.js",284,ink.Muted);line("恢复默认时使用原始 medium 参数",312,ink.Muted);}
         else{
             line("Unity  ·  "+Presets.Unity[s.unity]+(s.unityDiff?"  /  图片差分":""),242,ink.Text);
-            line("Godot  ·  "+(s.godotAudioEnabled?"Opus "+(s.godotCustomRate?s.godotOpusRate:32)+"k":"原声")+"  /  "+(s.godotVideo=="keep"?"原片":s.godotVideo),270,ink.Text);
+            string image=s.godotLossy?(s.godotWebpEnabled?"分流 Q":"有损 Q")+s.godotLossyQuality:s.godotWebpEnabled?"无损 WebP":"保留原图";
+            line("Godot  ·  "+image+"  /  "+(s.godotAudioEnabled?"Opus "+(s.godotCustomRate?s.godotOpusRate:32)+"k":"原声")+"  /  "+(s.godotVideo=="keep"?"原片":s.godotVideo),270,ink.Text);
             line("Kirikiri  ·  "+(s.kiriHigh?"LZ4 HC "+s.kiriLevel:"LZ4")+(s.kiriVideoEnabled?"  /  视频压缩":""),298,ink.Text);
             line("磁盘  ·  "+(s.lzx?"静态 LZX":"NTFS "+s.ntfs),326,ink.Text);
         }

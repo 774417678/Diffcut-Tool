@@ -12,9 +12,9 @@ using System.Reflection;
 [assembly: AssemblyTitle("Diffcut Tool")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyProduct("Diffcut Tool")]
-[assembly: AssemblyVersion("3.0.3.1")]
-[assembly: AssemblyFileVersion("3.0.3.1")]
-[assembly: AssemblyInformationalVersion("3.0.3demo")]
+[assembly: AssemblyVersion("3.1.0.0")]
+[assembly: AssemblyFileVersion("3.1.0.0")]
+[assembly: AssemblyInformationalVersion("3.1")]
 public class Game {
  public string exe,name,engine,kind;
  public long OriginalBytes {get;private set;}
@@ -208,23 +208,25 @@ public class Game {
  }
  public string Route(){if(Shared)return "公共 NW.js / "+RuntimeKey();if(kind!="RVF")return Path.GetFileName(exe);if(engine=="XP"&&Has("launch.py"))return "launch.py";return "Start-RVF.cmd";}
  public bool UsesWebPCompensation {get{return engine=="MV" && (UsesDeltaLoader || (Has("www/js/cgt-webp.json") && Has("www/js/cgt-delta.js")));}}
- public Process Launch(string verifiedKey=null,int deltaWorkers=StoragePaths.DefaultDeltaWorkers,bool deltaDirect=false,bool webpCompensation=false){
-  var p=LaunchInfo(verifiedKey,deltaWorkers,deltaDirect,webpCompensation);
+ public Process Launch(string verifiedKey=null,int deltaWorkers=StoragePaths.DefaultDeltaWorkers,bool deltaDirect=false,bool webpCompensation=false,bool deltaReuse=true){
+  var p=LaunchInfo(verifiedKey,deltaWorkers,deltaDirect,webpCompensation,deltaReuse);
   var child=Process.Start(p);if(p.RedirectStandardInput)child.StandardInput.Close();return child;
  }
- internal ProcessStartInfo LaunchInfo(string verifiedKey,int deltaWorkers,bool deltaDirect=false,bool webpCompensation=false){
+ internal ProcessStartInfo LaunchInfo(string verifiedKey,int deltaWorkers,bool deltaDirect=false,bool webpCompensation=false,bool deltaReuse=true){
   if(!File.Exists(exe))throw new IOException("找不到游戏程序，请重新添加。");var now=Read(exe);if(now.kind!=kind||now.engine!=engine)throw new IOException("游戏文件发生变动，请重新添加。");
   var p=new ProcessStartInfo(exe){WorkingDirectory=Root,UseShellExecute=false};
   p.EnvironmentVariables.Remove("DIFFCUT_NW_ROOT");
   p.EnvironmentVariables.Remove("DIFFCUT_RPG_HOME");
+  p.EnvironmentVariables.Remove("DCTOOL_DELTA_REUSE");
   p.EnvironmentVariables.Remove("DCTOOL_DELTA_DIRECT");
   p.EnvironmentVariables.Remove("DCTOOL_WEBP_COMPENSATION");
   if(webpCompensation && UsesWebPCompensation)p.EnvironmentVariables["DCTOOL_WEBP_COMPENSATION"]="1";
   p.EnvironmentVariables.Remove("DCTOOL_PNG_HOME");
   p.EnvironmentVariables.Remove("DCTOOL_PNG_NATIVE");
   if(UsesDeltaLoader){
+   p.EnvironmentVariables["DCTOOL_DELTA_REUSE"]=deltaReuse?"1":"0";
    var codecHome=Path.Combine(Library.Base,"rpg");
-   if(File.Exists(Path.Combine(codecHome,"cgt-png-native.node")) || File.Exists(Path.Combine(codecHome,"cgt-png","cgt-png-native.node")))p.EnvironmentVariables["DCTOOL_PNG_HOME"]=codecHome;
+   if(File.Exists(Path.Combine(codecHome,"cgt-png","cgt-png-ia32.node")) || File.Exists(Path.Combine(codecHome,"cgt-png-native.node")) || File.Exists(Path.Combine(codecHome,"cgt-png","cgt-png-native.node")))p.EnvironmentVariables["DCTOOL_PNG_HOME"]=codecHome;
    p.EnvironmentVariables["DCTOOL_DELTA_WORKERS"]=StoragePaths.ValidDeltaWorkers(deltaWorkers).ToString(System.Globalization.CultureInfo.InvariantCulture);
    if(deltaDirect && engine=="MV")p.EnvironmentVariables["DCTOOL_DELTA_DIRECT"]="1";
   }
@@ -823,7 +825,7 @@ public partial class Library : Form {
                 Append("校验公共运行库  " + key);
                 await RunPython("rpg/nw_runtime.py", new { root=g.Root, key });
             }
-            using (var p = g.Launch(key,storage.deltaWorkers,storage.deltaDirect,storage.webpCompensation)) {
+            using (var p = g.Launch(key,storage.deltaWorkers,storage.deltaDirect,storage.webpCompensation,storage.deltaReuse)) {
                 Append("已创建进程 " + g.name + "  PID " + p.Id);
                 if (g.engine == "MV" || g.engine == "MZ") {
                     bool low = NwDiagnostics.IsLowIntegrity(p);
@@ -926,7 +928,7 @@ public partial class Library : Form {
                         {"action","compact"},{"path",source},{"dest",target},{"workers",batch.GodotWorkers},
                         {"webp",batch.GodotWebp},{"deduplicate",batch.GodotDiffcut},{"webp_method",batch.GodotMethod},
                         {"webp_quality",batch.GodotQuality},{"progress",true},
-                        {"mp3_opus",batch.GodotExtraMP3},{"texture_delta",batch.GodotDelta},{"lossy_ctex",batch.GodotLossy?72:0}
+                        {"mp3_opus",batch.GodotExtraMP3},{"texture_delta",batch.GodotDelta},{"lossy_ctex",batch.GodotLossy?batch.GodotLossyQuality:0}
                     };
                     batch.Media.Apply(cfg);
                     if(!embedded && batch.GodotExtraMP3 && batch.Media.Audio)Append("Godot · MP3：4.7 转 Opus；4.6 独立未加密 v3 以原生 MP3 128/80 kbps 重编码。");
@@ -1161,7 +1163,7 @@ public partial class Library : Form {
         if(action=="compact") {
             new GodotMedia(settings).Apply(cfg);
             if(!cfg.ContainsKey("deduplicate"))cfg["deduplicate"]=settings.godotDiffcut;
-            if(!cfg.ContainsKey("lossy_ctex"))cfg["lossy_ctex"]=settings.godotLossy?72:0;
+            if(!cfg.ContainsKey("lossy_ctex"))cfg["lossy_ctex"]=settings.godotLossy?settings.godotLossyQuality:0;
             if(!cfg.ContainsKey("texture_delta"))cfg["texture_delta"]=settings.godotDelta;
             if(!cfg.ContainsKey("mp3_opus"))cfg["mp3_opus"]=settings.godotExtraMP3;
             if(!cfg.ContainsKey("webp"))cfg["webp"]=settings.godotWebpEnabled;

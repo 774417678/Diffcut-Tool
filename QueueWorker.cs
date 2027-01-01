@@ -41,9 +41,10 @@ public partial class Library {
     sealed class GodotMedia {
         internal readonly string Video;
         internal readonly bool Audio;
-        internal readonly int Rate,Quality,Preset,Crf;
+        internal readonly int Rate,Quality,Preset,Crf,LossyQuality;
         internal GodotMedia(StoragePaths cfg) {
             Video=cfg.godotVideo;Audio=cfg.godotAudioEnabled;
+            LossyQuality=cfg.godotLossy?cfg.godotLossyQuality:0;
             Rate=cfg.godotCustomRate?cfg.godotOpusRate:32;
             Quality=cfg.godotCustomQuality?cfg.godotTheoraQuality:6;
             Preset=cfg.godotCustomPreset?cfg.godotAv1Preset:8;
@@ -53,7 +54,9 @@ public partial class Library {
         internal string Label(bool cut,bool webp,bool details=false) {
             var list=new System.Collections.Generic.List<string>();
             if(cut)list.Add("PCK 去重");
-            if(webp)list.Add("无损 WebP");
+            if(webp && LossyQuality>0)list.Add("WebP 按原图分流（无损 / 有损 Q"+LossyQuality+"）");
+            else if(webp)list.Add("无损 WebP");
+            else if(LossyQuality>0)list.Add("有损 WebP Q"+LossyQuality);
             if(Video=="av1")list.Add(details?"AV1 Preset "+Preset+" CRF "+Crf:"AV1");
             if(Video=="inter")list.Add("Theora 帧间 Q"+Quality);
             if(Audio)list.Add(details?"Opus 配音 "+Rate+" kbps":"Opus");
@@ -145,6 +148,7 @@ public partial class Library {
             if(game.engine=="Godot") {
                 var media=new GodotMedia(storage);
                 message+="\r\n"+media.Label(storage.godotDiffcut,storage.godotWebpEnabled,true);
+                if(media.LossyQuality>0)message+="\r\n兼容的有损贴图将重新编码，画质损失不可逆。";
                 if(media.Enabled)message+="\r\n音视频转码有损，未匹配的资源保留原件。";
             } else if(game.engine=="Unity") {
                 message+="\r\n"+Presets.Unity[game.UnityPacked?storage.unity%2:storage.unity]+(storage.unityDiff?" · 图片差分":"");
@@ -194,7 +198,7 @@ public partial class Library {
         internal readonly bool Repack, Shared, UnityDiff, WithBundles, RgssDelta, Raw;
         internal readonly int KiriWorkers,KiriLevel;
         internal readonly GodotMedia Media;
-        internal readonly int GodotWorkers,GodotMethod,GodotQuality;
+        internal readonly int GodotWorkers,GodotMethod,GodotQuality,GodotLossyQuality;
         internal readonly bool GodotExtraMP3,GodotLossy,Lzx,GodotSkipProject,GodotDelta,GodotWebp,GodotDiffcut,RpgDiffcut;
         internal readonly bool KiriDelta,KiriPimg,KiriAudio,KiriVideo;
         internal readonly string Ntfs;
@@ -214,7 +218,7 @@ public partial class Library {
             Media=new GodotMedia(options);
             GodotExtraMP3=options.godotExtraMP3;GodotLossy=options.godotLossy;Lzx=storage.lzx;GodotSkipProject=options.godotSkipProject;GodotDelta=options.godotDelta;
             GodotWorkers=options.godotWorkers;GodotWebp=options.godotWebpEnabled;
-            GodotMethod=options.godotWebpMethod;GodotQuality=options.godotWebpQuality;
+            GodotMethod=options.godotWebpMethod;GodotQuality=options.godotWebpQuality;GodotLossyQuality=options.godotLossyQuality;
             KiriWorkers=storage.kiriWorkers;KiriLevel=storage.kiriHigh?storage.kiriLevel:0;
             KiriDelta=storage.kiriDelta;KiriPimg=storage.kiriPimg;
             KiriAudio=storage.kiriAudioEnabled;KiriVideo=storage.kiriVideoEnabled;

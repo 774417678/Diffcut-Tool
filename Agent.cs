@@ -31,7 +31,7 @@ public partial class Library {
             version=UpdateCheck.Current.ToString(), total=games.Count, visible=list.Items.Count,
             selected=list.SelectedItems.Count, queued=queue.Count, busy, launching,
             storage.theme,storage.share,storage.imageFormat,storage.imageReencode,storage.webp,storage.audioEnabled,storage.videoEnabled,storage.videoCodec,storage.ntfs,storage.unityDiff,storage.rpgDiffcut,storage.godotDiffcut,storage.kiriDelta,storage.kiriAudioEnabled,storage.kiriVideoEnabled,
-            storage.deltaWorkers,storage.deltaDirect,storage.webpCompensation,storage.rgssDelta,storage.level,storage.workers,storage.webpMethod,
+            storage.deltaWorkers,storage.deltaDirect,storage.deltaReuse,storage.webpCompensation,storage.rgssDelta,storage.level,storage.workers,storage.webpMethod,
             storage.webpQuality,storage.audioCodec,storage.audioQuality,storage.opusRate,storage.av1Preset,storage.av1Crf,storage.hevcPreset,storage.hevcCrf,storage.unity,storage.withBundles,storage.quality,storage.threads
         };
     }

@@ -15,6 +15,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--diff-only', action='store_true')
 parser.add_argument('--unity-only', action='store_true')
 parser.add_argument('--png-addon-only', type=Path, metavar='OUTPUT', help='Build only the Windows x64 PNG addon')
+parser.add_argument('--png-ia32-only', type=Path, metavar='OUTPUT')
 opts = parser.parse_args()
 
 
@@ -59,6 +60,22 @@ def build_png_addon(output):
     build_native(output, 'png-addon.cpp', ['-lbcrypt', '-lole32', '-lwindowscodecs', '-luuid'])
 
 
+def build_png_ia32(output):
+    # Early (Node 9) NW.js uses legacy Node-API registration and host-owned buffers.
+    zig = shutil.which(os.environ.get('DCTOOL_ZIG', 'zig'))
+    if not zig:
+        raise SystemExit('Set DCTOOL_ZIG to Zig 0.13.0 for the Windows ia32 addon')
+    output = output.resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='dct-ia32-') as tmp:
+        for name in ('codec32.cpp', 'png-addon.cpp'):
+            shutil.copyfile(root/'native'/'ia32'/name, Path(tmp)/name)
+        subprocess.run([zig, 'c++', '-target', 'x86-windows-gnu', '-U_WIN32_WINNT', '-D_WIN32_WINNT=0x0A00',
+                        '-std=c++17', '-O3', '-shared', '-s', 'codec32.cpp', '-lole32', '-lwindowscodecs',
+                        '-luuid', '-lbcrypt', '-o', 'codec.dll'], cwd=tmp, check=True)
+        shutil.copyfile(Path(tmp)/'codec.dll', output)
+
+
 def build_unity():
     engine = root/'app/engine/unityfs-container-portable'
     library = Path(os.environ.get('DCTOOL_UNITY_LIB', Path(sys.prefix)/'Library')).resolve()
@@ -82,13 +99,16 @@ def build_unity():
             shutil.copyfile(stage/name, engine/name)
 
 
+if opts.png_ia32_only:
+    build_png_ia32(opts.png_ia32_only)
+    raise SystemExit(0)
 if opts.png_addon_only:
     build_png_addon(opts.png_addon_only)
     raise SystemExit(0)
 if os.environ.get('DCTOOL_VERIFIED_NATIVE') == '1' and not opts.diff_only and not opts.unity_only:
     # Release staging may reuse a vetted Windows x64 runtime from an earlier build.
     required = ('app/rpg/diff-native.dll', 'app/rpg/deflate.dll',
-                'app/rpg/cgt-png/cgt-png-native.node',
+                'app/rpg/cgt-png/cgt-png-native.node', 'app/rpg/cgt-png/cgt-png-ia32.node',
                 'app/engine/unityfs-container-portable/UnityMount.exe')
     for name in required:
         if not (root / name).is_file():
@@ -113,6 +133,7 @@ else:
     if opts.diff_only:
         raise SystemExit(0)
     build_png_addon(root/'app/rpg/cgt-png/cgt-png-native.node')
+    build_png_ia32(root/'app/rpg/cgt-png/cgt-png-ia32.node')
 os.chdir(root)
 im = Image.new('RGBA', (256, 256))
 d = ImageDraw.Draw(im)

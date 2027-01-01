@@ -213,7 +213,7 @@ public partial class Library {
                 await RunPython("unity.py",new {action="unity-restore",root=game.Root,exe=Path.GetFileName(game.exe),dest,library_layout=true,threads=storage.threads});
             else await RunPython("rpg/delta.py",new {action="export",root=game.Root,engine=game.engine,dest,mode,
                 entry=Path.GetFileName(game.exe),include_saves=includeSaves,library=GameFolder,
-                mtool_options=mode=="mtool"?new {workers=storage.deltaWorkers,direct=storage.deltaDirect,compensate=storage.webpCompensation}:null});
+                mtool_options=mode=="mtool"?new {workers=storage.deltaWorkers,direct=storage.deltaDirect,reuse=storage.deltaReuse,compensate=storage.webpCompensation}:null});
             if(!Directory.Exists(dest))throw new IOException("未找到导出的目录。");
             return dest;
         } finally {restoring=busy=false;ShowSelection();}

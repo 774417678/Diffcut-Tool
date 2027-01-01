@@ -23,12 +23,14 @@ public sealed class StoragePaths {
     public bool rpgDiffcut { get; set; }
     public bool godotExtraMP3 { get; set; }
     public bool godotLossy { get; set; }
+    public int godotLossyQuality { get; set; }
     public bool lzx { get; set; }
     public bool godotLzx { get{return false;} set{if(value)lzx=true;} } // migrate lab settings
     public bool godotSkipProject { get; set; }
     public bool godotDelta { get; set; }
     public bool godotDiffcut { get; set; }
     public bool rgssDelta { get; set; }
+    public bool deltaReuse { get; set; }
     public bool deltaDirect { get; set; }
     public int deltaMode { get; set; }
     public bool webpCompensation { get; set; }
@@ -87,14 +89,14 @@ public sealed class StoragePaths {
     public StoragePaths() {
         runtime = "runtime"; game = DefaultGame; theme = "dark"; ntfs = "auto";
         agent = updates = doubleClick = share = true;
-        level = 9; workers = DefaultWorkers; deltaWorkers = DefaultDeltaWorkers; deltaDirect = true; imageFormat = "auto"; imageReencode = false; webp = 1; webpMethod = 6; webpQuality = 92;
+        level = 9; workers = DefaultWorkers; deltaWorkers = DefaultDeltaWorkers; deltaReuse = true; deltaDirect = true; imageFormat = "auto"; imageReencode = false; webp = 1; webpMethod = 6; webpQuality = 92;
         unity = 0; unityDiff = false; withBundles = true; quality = 255; threads = DefaultUnityThreads; videoCodec = "av1"; audioEnabled = false; audioQuality = 7; opusRate = 192;
         av1Preset=8; av1Crf=35; hevcPreset="medium"; hevcCrf=26;
         rpgDiffcut=godotDiffcut=true;
         kiriWorkers=DefaultKiriWorkers;kiriDelta=kiriPimg=true;kiriLevel=9;
         godotOpusRate=32;godotLastVideo="inter";
         godotCustomRate=godotCustomPreset=godotCustomCrf=godotCustomQuality=godotWebpEnabled=true;
-        godotVideo="keep"; godotWorkers=DefaultGodotWorkers; godotTheoraQuality=6; godotAv1Preset=8; godotAv1Crf=35; godotWebpMethod=6; godotWebpQuality=92;
+        godotVideo="keep"; godotWorkers=DefaultGodotWorkers; godotTheoraQuality=6; godotAv1Preset=8; godotAv1Crf=35; godotWebpMethod=6; godotWebpQuality=92; godotLossyQuality=72;
     }
     internal void Normalize() {
         if (theme != "light" && theme != "dark" && theme != "system") theme = "dark";
@@ -129,6 +131,7 @@ public sealed class StoragePaths {
         if(godotAv1Preset<4 || godotAv1Preset>12)godotAv1Preset=8;
         if(godotAv1Crf<0 || godotAv1Crf>63)godotAv1Crf=35;
         if(godotWebpMethod<0 || godotWebpMethod>6)godotWebpMethod=6;
+        if(godotLossyQuality<1 || godotLossyQuality>100)godotLossyQuality=72;
         if(godotWebpQuality<0 || godotWebpQuality>100)godotWebpQuality=92;
         if (quality < 1 || quality > 255) quality = 255;
         if (threads < 1 || threads > 16) threads = DefaultUnityThreads;
@@ -182,7 +185,7 @@ public sealed class StoragePaths {
         try {
             Normalize();
             File.WriteAllText(temp, new JavaScriptSerializer().Serialize(new { profiles, game=Portable(Games), runtime=Portable(Runtimes), theme, agent, updates, doubleClick,
-                rpgDiffcut, godotDiffcut, godotExtraMP3, godotLossy, lzx, godotSkipProject, godotDelta, level, workers, deltaWorkers, deltaMode, deltaDirect, webpCompensation, rgssDelta, share, imageFormat, imageReencode, webp, webpMethod, webpQuality, audioEnabled, audioCodec, audioQuality, opusRate, videoEnabled, videoCodec, av1Preset, av1Crf, hevcPreset, hevcCrf,
+                rpgDiffcut, godotDiffcut, godotExtraMP3, godotLossy, godotLossyQuality, lzx, godotSkipProject, godotDelta, level, workers, deltaWorkers, deltaMode, deltaReuse, deltaDirect, webpCompensation, rgssDelta, share, imageFormat, imageReencode, webp, webpMethod, webpQuality, audioEnabled, audioCodec, audioQuality, opusRate, videoEnabled, videoCodec, av1Preset, av1Crf, hevcPreset, hevcCrf,
                 kiriWorkers, kiriLevel, kiriDelta, kiriPimg, kiriHigh, kiriAudioEnabled, kiriVideoEnabled,
                 godotAudioEnabled, godotOpusRate, godotCustomRate, godotCustomPreset, godotCustomCrf, godotCustomQuality, godotWebpEnabled, godotLastVideo,
                 godotVideo, godotWorkers, godotTheoraQuality, godotAv1Preset, godotAv1Crf, godotWebpMethod, godotWebpQuality, ntfs, unity, unityDiff, withBundles, quality, threads }));

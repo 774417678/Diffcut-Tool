@@ -2,9 +2,14 @@
 
 Diffcut Tool（DT）是一个 Windows 游戏库和独立副本生成工具。它给支持的 RPG Maker 游戏做无损图片差分，也能为符合条件的 Unity 桌面游戏重新打包松散资源。处理不修改原版游戏。
 
-## Windows 3.0.3 便携版
+## Windows 3.1 便携版
 
-[下载 Windows x64（v3.0.3）](https://github.com/774417678/Diffcut-Tool/releases/tag/v3.0.3) · [更新说明](docs/windows-3.0.3.md) · [配套 Android 0.7.4](docs/android-0.7.4.md)
+[下载 Windows x64（v3.1.0）](https://github.com/774417678/Diffcut-Tool/releases/tag/v3.1.0) · [更新说明](docs/windows-3.1.md) · [配套 Android 0.7.4](docs/android-0.7.4.md)
+
+- **NW.js 32 位兼容**：新增 32 位 PNG 原生组件 `cgt-png-ia32.node`，加载器按 `process.arch` 选择组件；旧版 32 位 NW.js 没有同步 WebP 原生库时，图集自动使用 PNG 并保留独立转换与复用。32 位指图片组件，Windows 启动器仍为 x64。
+- **图像复用**：完全一致的图片在差分索引中写入 `exactFile` 标记，加载时直接复用已校验的原图字节，跳过 RGBA 重建与重复编码。新增「设置 → 压缩参数 → RPG Maker → 重复图像复用」开关（默认开启，`DCTOOL_DELTA_REUSE=0` 可关闭）；旧索引需重新压缩才带标记。
+- **修复无法拉取更新**：更新交接改为先结束局域网传输再退出托盘，更新脚本等待实际常驻进程退出；下载改为流式写入并边下边校验 SHA-256，支持进度、取消、超时、已下载整包复用、失败回滚与 `diffcut-update.log` 日志。
+- 压缩参数统一为共用滚动模板，Godot 有损 WebP 质量默认 72，旧配置自动补齐。
 
 感谢 [rsh-cyber/BlueBox（蓝匣）](https://github.com/rsh-cyber/BlueBox)。仓库随附其标准 NScripter/TLG 组件（native/BlueBox.Imaging）、裁剪的 XP3-only 解密核心（native/BlueBox.Xp3，受保护/加密 XP3 静态解密）与可选多引擎后端适配器（--bluebox-backend，需自备完整 BlueBox 1.2.5 CLI）。不是完整桌面版，见 [便携接口](app/bluebox/BACKEND.md)、[XP3 核心说明](app/bluebox/README.txt) 和 [第三方声明](THIRD_PARTY_NOTICES.md)。兼容的旧版客户端可检查正式通道。
 

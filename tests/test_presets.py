@@ -146,12 +146,12 @@ class PresetTests(unittest.TestCase):
             return argv[3:]
 
     def test_unity_routes(self):
-        self.assertEqual(self.unity_argv(), [])
-        self.assertEqual(self.unity_argv(with_bundles=False), [])
-        self.assertEqual(self.unity_argv(with_bundles=True, preview=True), ['--with-bundles', '--dry-run'])
-        self.assertEqual(self.unity_argv(lzma=True, quality=99), ['--lzma'])
+        self.assertEqual(self.unity_argv(), ['--threads', '6'])
+        self.assertEqual(self.unity_argv(with_bundles=False), ['--threads', '6'])
+        self.assertEqual(self.unity_argv(with_bundles=True, preview=True), ['--with-bundles', '--dry-run', '--threads', '6'])
+        self.assertEqual(self.unity_argv(lzma=True, quality=99), ['--lzma', '--threads', '6'])
         self.assertEqual(self.unity_argv(crunch=True), ['--crunch', '--quality', '255', '--threads', '6'])
         self.assertEqual(self.unity_argv(lzma=True, crunch=True, quality=192, threads=4, preview=True),
-                         ['--lzma', '--crunch', '--quality', '192', '--threads', '4', '--dry-run'])
+                         ['--lzma', '--crunch', '--quality', '192', '--dry-run', '--threads', '4'])
         with self.assertRaises(ValueError):
             self.unity_argv(crunch=True, quality=256)

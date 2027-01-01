@@ -37,6 +37,7 @@ __pycache__/
 /AgentIcon.png
 
 /app/rpg/cgt-png/cgt-png-native.node
+/app/rpg/cgt-png/cgt-png-ia32.node
 /app/rpg/libwebpdecoder.dll
 /app/rpg/dct-godot/*.dll
 

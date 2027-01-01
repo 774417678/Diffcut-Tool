@@ -211,9 +211,9 @@ def run(paths, pool, workers, level, duplicates, adapter, copy, defer_copy, stra
         payload = pixels.encode(ref.raw, raw, *size, level, max_size=limit, base_digest=ref.digest, strategy=0 if strategy==3 else strategy)
         if payload is None:
             return None
-        if strategy == 3 and payload[9] == codec._SAME:
+        if payload[9] == codec._SAME and hasattr(adapter, 'exact_copy'):
             adapter.exact_copy(path,base,member,payload,limit)
-            if 'exactFile' not in member:
+            if strategy == 3 and 'exactFile' not in member:
                 return None
         stored = adapter.write(path, payload)
         if codec.decode(ref.raw, stored, *size, restore=pixels.restore) != raw:

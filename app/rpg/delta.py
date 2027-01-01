@@ -109,11 +109,20 @@ class RPGImages(pipeline.ImageAdapter):
         return limit, member
 
     def exact_copy(self,path,base,member,payload,limit):
-        if (member['prefix'] or path.suffix.lower()!='.png' or base.suffix.lower()!='.png'
-                or limit<len(payload)+170 or base.stat().st_size!=path.stat().st_size):
+        if (len(payload)!=108 or payload[9]!=2 or limit<len(payload)
+                or base.stat().st_size!=path.stat().st_size):
             return
         data=base.read_bytes()
-        if data==path.read_bytes() and data.startswith(PNG_START):
+        prefix=member['prefix']
+        if prefix:
+            if not data.startswith(MV_HEADER) or data[:32].hex()!=prefix:return
+        elif path.suffix.lower()!='.png' or base.suffix.lower()!='.png' or not data.startswith(PNG_START):return
+        if data==path.read_bytes():
+            # The reserved 513 bytes already include index metadata. Check the real
+            # serialized size for small images instead of charging for it twice.
+            if limit<len(payload)+170:
+                card=len(json.dumps(member,ensure_ascii=False,separators=(',',':')).encode('utf8'))
+                if len(payload)+card+149>=len(data):return
             member['exactFile']=[canvas_codec.digest(data),canvas_codec.digest(payload)]
 
     def write_atlas(self,path,base,record,ref,member,limit):
@@ -456,6 +465,7 @@ REPO='https://github.com/774417678/Diffcut-Tool'
 DISTRIBUTION='严禁将裁剪后的RPG Maker游戏直接分发，必须使用导出游戏。请勿将有损压缩后的游戏进行分发。'
 DELTA_TAG=b'<script src="js/cgt-delta.js"></script>'
 PNG_ADDON='cgt-png-native.node'
+PNG_IA32='cgt-png-ia32.node'
 
 
 WEBP_SUPPORT=('libwebpdecoder.dll','libwebp-COPYING.txt')
@@ -584,9 +594,12 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
     if managed:
         webp={'png':0,'png-lossy':0,'webp':1,'webp-lossy':2,'auto':1}[fmt]
         print('图像存储格式 · '+fmt,flush=True)
+    atlas_fmt=fmt
     if managed and delta_mode==3 and webp and not image_storage.native_webp_supported(root):
-        standalone=True
-        print('此 NW.js 不支持 64 位图集解码组件，保存独立图片',flush=True)
+        # IA-32 PNG is supported, but there is no x86 synchronous WebP DLL.
+        # Keep independent conversions intact and never emit an unreadable atlas.
+        atlas_fmt='png'
+        print('此 NW.js 不支持 64 位 WebP 图集，使用 PNG 图集和重复图像复用',flush=True)
     if delta_mode==3 and not standalone:print('MV 1.6 差分图集 · 浏览器解码 · 软件 2D Canvas',flush=True)
     convert_images=managed or bool(webp)
     lossy=fmt.endswith('-lossy') if managed else webp==2
@@ -657,7 +670,7 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
             else:
                 members, replaced, image_sizes = pipeline.run(
                     paths, pool, workers, level, duplicates,
-                    RPGImages(root, web, stage, fmt, webp_method, webp_quality),
+                    RPGImages(root, web, stage, atlas_fmt, webp_method, webp_quality),
                     start_copy, defer_copy=convert_images, strategy=delta_mode)
             converted=0;saved=0;webp_names=[];png_names=[];png_saved=0
             if convert_images:
@@ -764,6 +777,9 @@ def build(root,engine,dest,shared=False,exe=None,level=3,workers=8,webp=0,webp_m
         total=sum(p.stat().st_size for p in files);after=sum(p.stat().st_size for p in stage.rglob('*') if p.is_file())
         # The launcher supplies its own copy. Avoid embedding a duplicate if
         # it would erase the net disk savings of a small compressed game.
+        small=output/'js'/'cgt-png'/PNG_IA32
+        if members and after>=total and small.is_file():
+            after-=small.stat().st_size;small.unlink()
         native=output/'js'/PNG_ADDON
         if members and not requires_webp and after>=total and native.is_file():
             after-=native.stat().st_size;native.unlink()
@@ -968,14 +984,16 @@ def import_loader(root,engine):
             raise ValueError('未知差分脚本')
         png=js/'cgt-png'
         license_name='libdeflate-LICENSE.txt'
-        expected={p.name for p in (HERE/'cgt-png').iterdir() if p.is_file() and p.name not in (PNG_ADDON,license_name)}
+        expected={p.name for p in (HERE/'cgt-png').iterdir() if p.is_file() and p.name not in (PNG_ADDON,PNG_IA32,license_name)}
         actual={p.name for p in png.iterdir()}
         for support in WEBP_SUPPORT:
             if support in actual:
                 if fingerprint(png/support)!=fingerprint(HERE/support):raise ValueError('WebP 组件校验失败')
                 actual.remove(support)
-        if not expected.issubset(actual) or actual-expected-{PNG_ADDON,license_name}:
+        if not expected.issubset(actual) or actual-expected-{PNG_ADDON,PNG_IA32,license_name}:
             raise ValueError('PNG 库缺失或含附加文件')
+        if PNG_IA32 in actual and fingerprint(png/PNG_IA32)!=fingerprint(HERE/'cgt-png'/PNG_IA32):
+            raise ValueError('未知 32 位 PNG 原生组件')
         for name in expected:
             current=fingerprint(png/name)
             if name=='parser-sync.js' and current==MTOOL_PARSER_ID:continue
@@ -1047,11 +1065,12 @@ def import_delta(root,engine,entry):
 
 
 HOST_PROFILE='cgt-mtool-host.json'
-BRIDGE_ID='e38561f1b794e5218808420925553bd23a18091306aa50c9de7fa2b02329e2b8'
-MTOOL_BRIDGE_ID='e95885a75a76708e004989aa0d74eac3ed2c480b794b75ed84821a14bc16e272'
+BRIDGE_ID='28dc8e9bda740e674ac68f7f1195fa44fbe1dd58856f822d9594b7ed279d4b29'
+MTOOL_BRIDGE_ID='21ec49bbcca81222b0e05d3b19a57f8b160abdd98696cf387d8825a973ecb2be'
 MTOOL_PARSER_ID='b4aec6605c1a91ef5ecf87566047197eeff930c9fc38948f5f7e6dbc52649d11'
 LEGACY_PARSER_ID='266c9fb230b90075022b3f54f5710a9cacb71ca565f83fce66e7cbd1b7e9b507'
 PREVIOUS_BRIDGES={
+    'e38561f1b794e5218808420925553bd23a18091306aa50c9de7fa2b02329e2b8', 'e95885a75a76708e004989aa0d74eac3ed2c480b794b75ed84821a14bc16e272',
     '888fcafd4f81b70ea0aa9c970ab2ccd059380b8315451e8bad50f3766b23295d',
     MTOOL_BRIDGE_ID,
     '85f939e92bc2fe7bfa499c5e0078230240e124b1830ae1c24c13020f6aa6aa14',
@@ -1065,12 +1084,12 @@ PREVIOUS_BRIDGES={
 }
 
 def _host_options(options):
-    if not isinstance(options,dict) or options.keys()-{'workers','direct','compensate'}:
+    if not isinstance(options,dict) or options.keys()-{'workers','direct','compensate','reuse'}:
         raise ValueError('无效的 MTool 启动选项')
     cfg=dict(tool='Diffcut Tool',schema=1,workers=2,direct=True,compensate=False)
     cfg.update(options)
     if (type(cfg['workers']) is not int or not 0<=cfg['workers']<=4 or
-            type(cfg['direct']) is not bool or type(cfg['compensate']) is not bool):
+            type(cfg.get('reuse',True)) is not bool or type(cfg['direct']) is not bool or type(cfg['compensate']) is not bool):
         raise ValueError('无效的 MTool 图片设置')
     return cfg
 
@@ -1126,6 +1145,8 @@ def _prepare_mtool(stage,web,entry,video,options,index,loader):
             native=HERE/'cgt-png'/PNG_ADDON
             if not native.is_file():native=HERE/PNG_ADDON
             if native.is_file():shutil.copyfile(native,js/PNG_ADDON)
+            ia32=HERE/'cgt-png'/PNG_IA32
+            if ia32.is_file():shutil.copyfile(ia32,js/'cgt-png'/PNG_IA32)
             if _webp_atlas(index['files']):
                 if not native.is_file():raise ValueError('缺少图集解码组件')
                 for name in WEBP_SUPPORT:shutil.copyfile(HERE/name,js/'cgt-png'/name)

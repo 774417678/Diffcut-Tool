@@ -10,7 +10,7 @@ public sealed class CompressionProfile {
     public string name {get;set;}
     public string description {get;set;}
     public Dictionary<string,object> values {get;set;}
-    static readonly PropertyInfo[] Fields=("rpgDiffcut share imageFormat imageReencode webpMethod webpQuality audioEnabled audioCodec audioQuality videoEnabled videoCodec av1Preset av1Crf unity unityDiff withBundles godotDiffcut godotWebpEnabled godotWebpMethod godotWebpQuality godotDelta godotLossy godotAudioEnabled godotCustomRate godotOpusRate godotExtraMP3 godotVideo godotLastVideo godotCustomPreset godotAv1Preset godotCustomCrf godotAv1Crf kiriDelta kiriPimg kiriHigh kiriLevel kiriAudioEnabled kiriVideoEnabled ntfs lzx level deltaMode opusRate hevcPreset hevcCrf quality godotSkipProject godotCustomQuality godotTheoraQuality").Split(' ').Select(k=>typeof(StoragePaths).GetProperty(k)).ToArray();
+    static readonly PropertyInfo[] Fields=("rpgDiffcut share imageFormat imageReencode webpMethod webpQuality audioEnabled audioCodec audioQuality videoEnabled videoCodec av1Preset av1Crf unity unityDiff withBundles godotDiffcut godotWebpEnabled godotWebpMethod godotWebpQuality godotDelta godotLossy godotLossyQuality godotAudioEnabled godotCustomRate godotOpusRate godotExtraMP3 godotVideo godotLastVideo godotCustomPreset godotAv1Preset godotCustomCrf godotAv1Crf kiriDelta kiriPimg kiriHigh kiriLevel kiriAudioEnabled kiriVideoEnabled ntfs lzx level deltaMode opusRate hevcPreset hevcCrf quality godotSkipProject godotCustomQuality godotTheoraQuality").Split(' ').Select(k=>typeof(StoragePaths).GetProperty(k)).ToArray();
     internal void Capture(StoragePaths s){
         s.Normalize(); values=Fields.ToDictionary(f=>f.Name,f=>f.GetValue(s,null));
     }

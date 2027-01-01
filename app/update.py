@@ -71,13 +71,13 @@ EXTRA = PORTABLE | {
     'rpg/mtool-nodeweb/delta-bridge.js',
     'rpg/mtool-nodeweb/parser-sync.js'
 }
-ALLOWED |= EXTRA
+ALLOWED |= EXTRA | {'rpg/cgt-png/cgt-png-ia32.node'}
 LIMIT = 32 * 1024 * 1024
 FULL_LIMIT = 256 * 1024 * 1024
 FULL_WORKER = 'Diffcut Tool/update.py'
 FULL_WORKER_LIMIT = 256 * 1024
 ENGINE = 'engine/unityfs-container-portable/'
-FULL_REQUIRED = EXTRA | {EXE, 'update.py', 'unity.py', ENGINE+'pack.py', ENGINE+'python/python.exe',
+FULL_REQUIRED = EXTRA | {'rpg/cgt-png/cgt-png-ia32.node', EXE, 'update.py', 'unity.py', ENGINE+'pack.py', ENGINE+'python/python.exe',
                  'rpg/delta.py', 'rpg/cgt-png/png.js'}
 
 
@@ -293,6 +293,28 @@ def main(pid, archive, digest, old, new, mode=None, install=None):
     if mode not in (None, 'full') or (mode == 'full') != bool(install):
         raise ValueError('Invalid update mode')
     root = Path(install).resolve(strict=True) if install else Path(__file__).resolve().parent
+    def launch(exe):
+        subprocess.Popen([str(exe)], cwd=root)
+    try:
+        _wait_launcher(pid)
+        (install_full_release if mode == 'full' else patch)(root, archive, digest, old, new, launch)
+    except Exception as error:
+        try:
+            import traceback
+            with (root/'diffcut-update.log').open('a',encoding='utf8') as log:
+                print(f'{old} -> {new} pid={pid} mode={mode} error={error}',file=log)
+                traceback.print_exc(file=log)
+        except OSError:
+            pass
+        raise
+    finally:
+        file = Path(archive)
+        if file.parent.resolve() == root and re.fullmatch(r'\.dt-[0-9a-f]{32}\.zip', file.name):
+            try: file.unlink(missing_ok=True)
+            except OSError: pass
+
+
+def _wait_launcher(pid):
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.OpenProcess.restype = ctypes.c_void_p
     handle = kernel.OpenProcess(0x100000, False, int(pid))
@@ -304,14 +326,6 @@ def main(pid, archive, digest, old, new, mode=None, install=None):
             kernel.CloseHandle(ctypes.c_void_p(handle))
     elif ctypes.get_last_error() != 87:
         raise OSError('无法确认启动器已退出')
-    def launch(exe):
-        subprocess.Popen([str(exe)], cwd=root)
-    try:
-        (install_full_release if mode == 'full' else patch)(root, archive, digest, old, new, launch)
-    finally:
-        file = Path(archive)
-        if file.parent.resolve() == root and re.fullmatch(r'\.dt-[0-9a-f]{32}\.zip', file.name):
-            file.unlink(missing_ok=True)
 
 
 def clean_worker():

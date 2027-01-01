@@ -68,6 +68,20 @@ internal sealed partial class LanHost {
         SetAuto(on);
         if(on){File.Delete(FileAt("disabled"));Open(false);}
     }
+    // Closing just the library leaves the tray alive. The installer waits for this PID.
+    internal static void HandOffUpdate(Library owner,Action spawn){
+        var d=desktop;
+        if(d==null){spawn();return;}
+        if(d.main!=owner)throw new IOException("更新窗口已变化，请重新打开启动器。");
+        d.HandOffUpdate(spawn);
+    }
+    internal void StartWhenIdle(Action spawn){
+        lock(gate){
+            if(stopping || active!=0 || pending!=0 || sending)throw new IOException("请先结束局域网传输或绑定请求，再安装更新。");
+            spawn();
+            stopping=true;
+        }
+    }
     sealed class Desktop:ApplicationContext {
         internal Library main; internal LanHost server;
         EventWaitHandle signal,modern;
@@ -92,6 +106,10 @@ internal sealed partial class LanHost {
             }catch(Exception ex){Release();try{Save("error.log",Utf.GetBytes(ex.ToString()));}catch{}if(main!=null)MessageBox.Show(ex.Message,"DCTool · 接收失败");}
         }
         void Release(){if(server!=null){server.Dispose();server=null;}if(modern!=null){modern.Dispose();modern=null;}if(signal!=null){signal.Dispose();signal=null;}}
+        internal void HandOffUpdate(Action spawn){
+            if(server==null)spawn();else server.StartWhenIdle(spawn);
+            poll.Stop();Release(); // main.FormClosed now exits the application context.
+        }
         internal void Stop(bool disable){
             if(main!=null && main.Modal){return;}
             if(main!=null && !main.Enabled){MessageBox.Show("请先关闭当前对话框。");return;}
