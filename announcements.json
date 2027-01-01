@@ -2,8 +2,7 @@
   {
     "title": "DCTool 3.0 重要提醒：请暂停使用预设和压缩功能",
     "body": "DCTool 3.0 版的预设功能存在问题，压缩逻辑也存在严重错误。请暂时改用 3.0 之前的版本处理预设和压缩任务。",
-    "minVersion": "3.0.0",
-    "beforeVersion": "3.1.0"
+    "minVersion": "2.8.5"
   },
   {
     "title": "DCTool 新引擎招募测试伙伴",
